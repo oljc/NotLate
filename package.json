@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev": "tauri dev -- --locked",
+    "dev:preview": "tauri dev --config src-tauri/tauri.preview.conf.json -- --locked",
     "dev:web": "vite",
     "build": "tauri build --no-bundle -- --locked",
     "build:web": "pnpm typecheck && vite build",
@@ -23,6 +24,9 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@radix-ui/react-popover": "^1.4.1",
+    "@radix-ui/react-switch": "^1.4.6",
+    "@radix-ui/react-tooltip": "^1.5.1",
     "@tauri-apps/api": "2.13.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

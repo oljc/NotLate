@@ -1,19 +1,54 @@
-use crate::state::AppState;
+use crate::state::{AppState, Page};
 use tauri::{
-    AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
-    async_runtime,
+    AppHandle, Emitter, Manager, TitleBarStyle, Url, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent, async_runtime,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::NewWindowResponse,
-    window::{Effect, EffectsBuilder},
+    window::{Color, Effect, EffectsBuilder},
 };
 use tauri_plugin_positioner::{Position, WindowExt};
 
 const PANEL: &str = "tray";
 const MAIN: &str = "main";
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TrayStatus {
+    Normal,
+    Paused,
+    Running,
+    Error,
+}
+
+impl TrayStatus {
+    fn icon(&self) -> tauri::image::Image<'static> {
+        #[cfg(target_os = "macos")]
+        match self {
+            Self::Normal => tauri::include_image!("icons/36x36.png"),
+            Self::Paused => tauri::include_image!("icons/mac-paused.png"),
+            Self::Running => tauri::include_image!("icons/mac-running.png"),
+            Self::Error => tauri::include_image!("icons/mac-error.png"),
+        }
+        #[cfg(not(target_os = "macos"))]
+        match self {
+            Self::Normal => tauri::include_image!("icons/icon.png"),
+            Self::Paused => tauri::include_image!("icons/win-paused.png"),
+            Self::Running => tauri::include_image!("icons/win-running.png"),
+            Self::Error => tauri::include_image!("icons/win-error.png"),
+        }
+    }
+
+    pub(crate) fn apply(&self, app: &AppHandle) -> tauri::Result<()> {
+        let tray = app
+            .tray_by_id(PANEL)
+            .ok_or_else(|| std::io::Error::other("tray unavailable"))?;
+        tray.set_icon_templated(Some(self.icon()))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
-    Settings,
+    Open(Page),
     Activate,
     Toggle,
 }
@@ -22,12 +57,8 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory)?;
 
-    #[cfg(target_os = "macos")]
-    let icon = tauri::include_image!("icons/36x36.png");
-    #[cfg(not(target_os = "macos"))]
-    let icon = tauri::include_image!("icons/icon.png");
     TrayIconBuilder::with_id(PANEL)
-        .icon_templated(icon)
+        .icon_templated(TrayStatus::Paused.icon())
         .tooltip("NotLate")
         .on_tray_icon_event(|tray, event| {
             if matches!(
@@ -66,11 +97,20 @@ pub(crate) async fn show(app: &AppHandle, action: Action) -> tauri::Result<()> {
     let main = app.get_webview_window(MAIN);
     let panel = app.get_webview_window(PANEL);
     if snapshot.first_launch
-        || matches!(action, Action::Settings)
+        || matches!(action, Action::Open(_))
         || (matches!(action, Action::Activate) && main.is_some())
     {
+        // 首次创建从快照取目标页；复用窗口只发送定向事件，不重载 WebView。
+        if let Action::Open(page) = action {
+            state.request_page(page)?;
+        }
         let window = match main {
-            Some(window) => window,
+            Some(window) => {
+                if let Action::Open(page) = action {
+                    app.emit_to(MAIN, "open-page", page)?;
+                }
+                window
+            }
             None => build_window(app, MAIN)?,
         };
         // 静默启动不写配置；成功创建首个窗口后才记录默认偏好。
@@ -78,6 +118,12 @@ pub(crate) async fn show(app: &AppHandle, action: Action) -> tauri::Result<()> {
             eprintln!("NotLate: 无法初始化外观偏好");
         }
         window.unminimize()?;
+        let _ = window.set_effects(
+            EffectsBuilder::new()
+                .effect(Effect::Sidebar)
+                .radius(12.0)
+                .build(),
+        );
         window.show()?;
         window.set_focus()?;
         if let Some(panel) = panel {
@@ -96,6 +142,12 @@ pub(crate) async fn show(app: &AppHandle, action: Action) -> tauri::Result<()> {
     if panel.move_window_constrained(Position::TrayCenter).is_err() {
         position_at_startup(app, &panel)?;
     }
+    let effect = if cfg!(windows) {
+        Effect::Acrylic
+    } else {
+        Effect::Popover
+    };
+    let _ = panel.set_effects(EffectsBuilder::new().effect(effect).radius(12.0).build());
     panel.show()?;
     panel.set_focus()
 }
@@ -157,21 +209,29 @@ fn build_window(app: &AppHandle, label: &'static str) -> tauri::Result<WebviewWi
     } else {
         Effect::Sidebar
     };
+    let effects = EffectsBuilder::new().effect(effect).radius(12.0).build();
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
         .title("NotLate")
         .visible(false)
         .transparent(true)
-        .effects(EffectsBuilder::new().effect(effect).radius(12.0).build())
+        .background_color(Color(0, 0, 0, 0))
+        .effects(effects.clone())
         .on_navigation(move |url| trusted_url(url, dev_url.as_ref()))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .disable_drag_drop_handler()
         .maximizable(false);
     if !panel {
-        return builder
+        let mut window = builder
             .inner_size(800., 560.)
             .min_inner_size(720., 520.)
-            .center()
-            .build();
+            .center();
+        #[cfg(target_os = "macos")]
+        {
+            window = window
+                .title_bar_style(TitleBarStyle::Overlay)
+                .hidden_title(true);
+        }
+        return window.build();
     }
     let window = builder
         .inner_size(320., 360.)

@@ -3,7 +3,7 @@ import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex h-8 items-center justify-center gap-2 rounded-md px-3 text-sm font-medium transition-[color,background-color,transform] duration-150 enabled:active:scale-95 disabled:opacity-50 [&_svg]:size-4',
+  'inline-flex h-8 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium transition-[color,background-color,transform] duration-150 enabled:active:scale-95 disabled:opacity-50 [&_svg]:size-4',
   {
     variants: {
       variant: {

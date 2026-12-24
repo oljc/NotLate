@@ -1,21 +1,122 @@
-import { Power, Settings } from 'lucide-react'
+import {
+  CalendarDays,
+  Check,
+  ChevronRight,
+  Fingerprint,
+  History,
+  LoaderCircle,
+  Power,
+  RefreshCw,
+  RotateCw,
+  Search,
+  Settings,
+  Unplug,
+} from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { useEffect, useState } from 'react'
-import orbit from '@/assets/orbit.svg'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
+import { Tip } from '@/components/ui/tooltip'
 import { Wordmark } from '@/components/Wordmark'
-import { type DesktopSnapshot, hidePanel, openSettings, quitApp } from '@/lib/ipc'
+import { type DesktopSnapshot, hidePanel, openPage, quitApp } from '@/lib/ipc'
 import { enter } from '@/lib/motion'
+import { cn } from '@/lib/utils'
+import { usePreview } from './preview'
+import { TimeOrbit } from './TimeOrbit'
+import { type CardStatus, TrayCard } from './TrayCard'
+import { usePanelClock } from './usePanelClock'
 
-const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
+type TrayStatus = 'normal' | 'paused' | 'running' | 'error'
+interface TrayProps {
+  snapshot: DesktopSnapshot
+  preview: boolean
+  enabled: boolean
+  onEnabledChange: (enabled: boolean) => void
+  onStatusChange: (status: TrayStatus) => void
+}
 
-export function Tray({ snapshot }: { snapshot: DesktopSnapshot }) {
-  const reduced = useReducedMotion()
+const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
+const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'long' })
+const time = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+const names = { start: '上班', end: '下班' }
+const entries = [
+  { name: '考勤计划', icon: CalendarDays, open: () => openPage('schedule') },
+  { name: '执行记录', icon: History, open: () => openPage('records') },
+  { name: '应用设置', icon: Settings, open: () => openPage('settings') },
+  { name: '退出 NotLate', icon: Power, open: quitApp },
+]
+
+type Preview = ReturnType<typeof usePreview>
+type PanelProps = TrayProps & ReturnType<typeof usePanelClock>
+
+export function Tray(props: TrayProps) {
+  const clock = usePanelClock()
+  if (import.meta.env.DEV && props.preview) return <PreviewPanel {...props} {...clock} />
+  return <Panel {...props} {...clock} />
+}
+
+function PreviewPanel(props: PanelProps) {
+  const sample = usePreview(props.now)
+  return <Panel {...props} sample={sample} />
+}
+
+function mainAction(status: CardStatus, name: string, rest: boolean) {
+  switch (status) {
+    case 'offline':
+      return { text: '未接入考勤服务', icon: Unplug }
+    case 'loading':
+      return { text: '请先刷新考勤状态', icon: RefreshCw }
+    case 'running':
+      return { text: `${name}打卡中`, icon: LoaderCircle }
+    case 'verifying':
+      return { text: `正在核验${name}结果`, icon: LoaderCircle }
+    case 'unknown':
+      return { text: `查询${name}结果`, icon: Search }
+    case 'failed':
+      return { text: `重试${name}打卡`, icon: RotateCw }
+    case 'completed':
+      return { text: `${name}已完成`, icon: Check }
+    case 'success':
+      return { text: `${name}打卡成功`, icon: Check }
+    case 'pending':
+      return { text: `${rest ? '手动' : ''}${name}打卡`, icon: Fingerprint }
+  }
+}
+
+function Panel({
+  snapshot,
+  enabled,
+  onEnabledChange,
+  onStatusChange,
+  now,
+  visible,
+  sample,
+}: PanelProps & { sample?: Preview }) {
   const [error, setError] = useState('')
+  const reduced = useReducedMotion()
+  const animate = visible && !reduced
+  const automatic = sample ? enabled : snapshot.enabled
+  const target = sample?.target ?? 'start'
+  const status = sample?.cards[target].status ?? 'offline'
+  const done = status === 'success' || status === 'completed'
+  const needsRefresh = sample?.refreshFailed || sample?.loading
+  const action = mainAction(needsRefresh ? 'loading' : status, names[target], !!sample?.rest)
+  const ActionIcon = sample?.refreshing ? LoaderCircle : action.icon
+  let trayStatus: TrayStatus = automatic ? 'normal' : 'paused'
+  if (sample?.error || sample?.unknown) trayStatus = 'error'
+  if (sample?.busy) trayStatus = 'running'
+  const report = useEffectEvent(onStatusChange)
+  useEffect(() => {
+    report(trayStatus)
+  }, [trayStatus])
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !event.repeat) {
+      if (event.key === 'Escape' && !event.repeat && !event.isComposing) {
         void hidePanel().catch(() => setError('无法收起面板'))
       }
     }
@@ -23,42 +124,161 @@ export function Tray({ snapshot }: { snapshot: DesktopSnapshot }) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  const canAct = sample && !sample.busy && !needsRefresh && !done
+  const refreshLabel = sample ? '刷新考勤状态' : '未接入考勤服务'
+  let next = sample?.plan?.label ?? snapshot.next?.label ?? '暂无计划'
+  if (sample && !automatic) next = '已暂停'
+  if (!sample && !automatic) next = snapshot.next?.label ?? '已暂停'
+  const normalState = done ? 'success' : 'waiting'
+  const orbit = trayStatus === 'normal' ? normalState : trayStatus
+  const dayType = sample?.rest
+    ? '休息日'
+    : snapshot.dayKind === 'holiday'
+      ? '节假日'
+      : snapshot.dayKind === 'makeup'
+        ? '调休工作日'
+        : snapshot.dayKind === 'rest'
+          ? '休息日'
+          : snapshot.dayKind === 'custom'
+            ? '自定义'
+            : '工作日'
+
   return (
-    <motion.main {...enter(reduced, 0.35)} className="flex min-h-screen flex-col gap-3 p-4">
-      <header className="flex items-center justify-between">
-        <Wordmark />
-        <span className="text-xs text-muted-foreground">{date.format(new Date())}</span>
+    <motion.main
+      {...enter(!animate, 0.36)}
+      className="flex h-screen flex-col gap-3 overflow-y-auto p-4 [&>*]:shrink-0"
+    >
+      <header className="grid gap-2">
+        <div className="flex h-8 items-center gap-2">
+          <Wordmark />
+          {sample && (
+            <Tip label={sample.busy ? '展示样例结果' : '切换预览样例'}>
+              <button
+                type="button"
+                className="inline-flex h-6 items-center gap-0.5 rounded-md bg-warning/12 pr-1 pl-2 text-[11px] font-medium text-foreground transition-colors hover:bg-warning/22"
+                onClick={sample.advance}
+              >
+                预览 · {sample.label}
+                <ChevronRight aria-hidden size={12} />
+              </button>
+            </Tip>
+          )}
+          <Tip label={refreshLabel}>
+            <button
+              type="button"
+              aria-label="刷新考勤状态"
+              className="icon-button ml-auto"
+              disabled={!sample || sample.busy}
+              onClick={sample?.refresh}
+            >
+              <RefreshCw
+                aria-hidden
+                size={16}
+                className={cn(sample?.refreshing && animate && 'motion-safe:animate-spin')}
+              />
+            </button>
+          </Tip>
+        </div>
+        <div className="flex min-h-5 items-center gap-2 leading-5">
+          <span className="font-medium tabular-nums">{date.format(now)}</span>
+          <span className="text-muted-foreground">{weekday.format(now)}</span>
+          <span className="rounded-md bg-control px-1.5 text-[11px]">
+            {sample?.loading ? '日类型未知' : dayType}
+          </span>
+          {sample?.syncedAt && (
+            <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+              {sample.refreshFailed ? '缓存' : '同步'} {time.format(sample.syncedAt)}
+            </span>
+          )}
+          {!sample && !snapshot.calendarCovered && (
+            <span className="ml-auto text-[11px] text-warning">节假日未覆盖</span>
+          )}
+        </div>
       </header>
-      <section className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
-        <img src={orbit} alt="" className="mb-2 size-16" />
-        <h1 className="text-base font-semibold">未接入考勤服务</h1>
-        <p className="text-muted-foreground">当前版本不会读取或提交考勤。</p>
-        {snapshot.storageWarning && <p role="alert">外观偏好不可用，已跟随系统。</p>}
-        {error && (
-          <p role="alert" className="text-destructive">
-            {error}
-          </p>
-        )}
+      <section aria-label="今日考勤" className="grid grid-cols-2 gap-2">
+        {(['start', 'end'] as const).map(key => (
+          <TrayCard
+            key={key}
+            name={names[key]}
+            status={sample?.cards[key].status ?? 'offline'}
+            time={sample?.cards[key].time}
+            selected={!!sample && !sample.loading && target === key}
+            disabled={!sample || sample.busy || sample.loading}
+            animate={animate}
+            onSelect={() => sample?.select(key)}
+          />
+        ))}
       </section>
-      <footer className="flex items-center justify-between">
-        <Button
-          onClick={() => {
-            setError('')
-            void openSettings().catch(() => setError('无法打开应用设置'))
-          }}
+      <Button
+        disabled={!canAct}
+        aria-busy={!!sample?.busy}
+        aria-live="polite"
+        onClick={sample?.execute}
+        className={cn(
+          'w-full rounded-lg disabled:opacity-100',
+          !canAct && !sample?.busy && 'bg-control text-muted-foreground',
+          done && !needsRefresh && !sample?.busy && 'bg-success/10 text-success',
+        )}
+      >
+        <motion.span
+          key={sample?.refreshing ? 'refresh' : action.text}
+          className="inline-flex items-center gap-2"
+          initial={animate ? { y: 3, opacity: 0 } : false}
+          animate={{ y: 0, opacity: 1 }}
+          transition={{ duration: done ? 0.4 : 0.17 }}
         >
-          <Settings aria-hidden />
-          应用设置
-        </Button>
-        <Button
-          variant="ghost"
-          className="w-8 px-0"
-          aria-label="退出 NotLate"
-          title="退出 NotLate"
-          onClick={() => void quitApp().catch(() => setError('无法退出应用'))}
-        >
-          <Power aria-hidden />
-        </Button>
+          <ActionIcon
+            aria-hidden
+            className={cn(sample?.busy && animate && 'motion-safe:animate-spin')}
+          />
+          {sample?.refreshing ? '正在刷新' : action.text}
+        </motion.span>
+      </Button>
+      <section className="surface flex min-h-16 items-center gap-3 px-3 py-2">
+        <TimeOrbit
+          state={sample?.unknown && orbit === 'error' ? 'unknown' : orbit}
+          now={now}
+          plan={sample?.plan ?? null}
+          animate={animate}
+        />
+        <div className="flex-1">
+          <h2 className="text-xs text-muted-foreground">下次执行</h2>
+          <p className="text-sm font-semibold tabular-nums">{next}</p>
+        </div>
+        <div className="flex items-center gap-2 text-xs">
+          <label htmlFor="tray-automatic">自动执行</label>
+          <Switch
+            id="tray-automatic"
+            disabled={!sample}
+            checked={automatic}
+            onCheckedChange={onEnabledChange}
+          />
+        </div>
+      </section>
+      {(snapshot.storageWarning || error || sample?.refreshFailed) && (
+        <div role="alert" className="space-y-1 rounded-lg bg-warning/10 px-3 py-2 text-xs">
+          {sample?.refreshFailed && <p>刷新失败，当前显示上次同步的状态。</p>}
+          {snapshot.storageWarning && <p>外观偏好不可用，已跟随系统。</p>}
+          {snapshot.configWarning && <p>本地配置损坏，已恢复默认并关闭自动执行。</p>}
+          {error && <p className="text-destructive">{error}</p>}
+        </div>
+      )}
+      <footer className="mt-auto flex items-center justify-between px-3">
+        {entries.map(({ name, icon: Icon, open }) => (
+          <Tip key={name} label={name}>
+            <button
+              type="button"
+              aria-label={name}
+              className="icon-button"
+              onClick={() => {
+                setError('')
+                void open().catch(() => setError(`无法${Icon === Power ? '' : '打开'}${name}`))
+              }}
+            >
+              <Icon aria-hidden size={17} />
+            </button>
+          </Tip>
+        ))}
       </footer>
     </motion.main>
   )

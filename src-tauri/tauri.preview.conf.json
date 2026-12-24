@@ -1,0 +1,19 @@
+{
+  "identifier": "io.github.oljc.notlate.preview",
+  "build": {
+    "beforeDevCommand": "pnpm dev:web --mode preview"
+  },
+  "app": {
+    "security": {
+      "capabilities": [
+        "main",
+        "tray",
+        {
+          "identifier": "preview-tray",
+          "webviews": ["tray"],
+          "permissions": ["allow-preview-tray-status"]
+        }
+      ]
+    }
+  }
+}

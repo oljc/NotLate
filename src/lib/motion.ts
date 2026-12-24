@@ -1,4 +1,6 @@
-import type { MotionProps } from 'motion/react'
+import type { MotionProps, Transition } from 'motion/react'
+
+export const glide = { type: 'spring', duration: 0.28, bounce: 0.08 } satisfies Transition
 
 export function enter(reduced: boolean | null, duration = 0.3): MotionProps {
   return {

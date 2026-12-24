@@ -1,6 +1,19 @@
 {
   "identifier": "main",
-  "description": "仅本地功能窗口可读取桌面快照并保存外观偏好。",
+  "description": "本地功能窗口可读取快照、保存计划与偏好、管理本地记录、订阅窗口事件、更新主题、关闭自身和打开固定目标。",
   "webviews": ["main"],
-  "permissions": ["allow-desktop-snapshot", "allow-set-theme"]
+  "permissions": [
+    "allow-desktop-snapshot",
+    "allow-app-snapshot",
+    "allow-set-theme",
+    "allow-save-plan",
+    "allow-save-preferences",
+    "allow-clear-records",
+    "allow-reset-settings",
+    "allow-open-destination",
+    "allow-close-main",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging"
+  ]
 }

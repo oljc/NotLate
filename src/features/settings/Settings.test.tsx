@@ -1,0 +1,226 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { type ComponentProps, useState } from 'react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { type DesktopSnapshot, openDestination, setTheme } from '@/lib/ipc'
+import { defaultPreferences, type Preferences } from './model'
+import Settings from './Settings'
+
+vi.mock('@/lib/ipc', () => ({ setTheme: vi.fn(), openDestination: vi.fn() }))
+
+const snapshot: DesktopSnapshot = {
+  page: 'settings',
+  version: '0.2.1',
+  theme: 'system',
+  storageWarning: false,
+  configWarning: false,
+  recordsWarning: false,
+  enabled: false,
+  next: null,
+  dayKind: 'work',
+  calendarCovered: true,
+}
+const button = (name: string) => screen.getByRole('button', { name })
+const change = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } })
+
+function Page(props: ComponentProps<typeof Settings>) {
+  const [preferences, setPreferences] = useState(props.preferences)
+  function update(next: Preferences) {
+    props.onChange(next)
+    setPreferences(next)
+  }
+  return <Settings {...props} preferences={preferences} onChange={update} />
+}
+
+function setup(options: Partial<ComponentProps<typeof Settings>> = {}) {
+  const props = {
+    preview: true,
+    preferences: defaultPreferences,
+    onChange: vi.fn(),
+    onSaved: vi.fn(),
+    onInvalidChange: vi.fn(),
+    onClear: vi.fn(),
+    onReset: vi.fn().mockResolvedValue(undefined),
+    snapshot,
+    ...options,
+  }
+  const view = render(<Page {...props} />)
+  return { ...props, ...view }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn())
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.resetAllMocks()
+})
+
+it('真实态保存地址和账号，禁用密码与登录验证，不显示预览验证结果', () => {
+  const { onChange } = setup({
+    preview: false,
+    preferences: { ...defaultPreferences, account: 'demo', hasPassword: false, verified: false },
+  })
+  expect(screen.getByText(/HTTP 传输安全/)).toBeDefined()
+  expect(screen.getByText('未验证')).toBeDefined()
+  expect(screen.getByDisplayValue('demo')).toBeDefined()
+  expect(screen.getByLabelText('密码').matches(':disabled')).toBe(true)
+  expect(button('验证登录').matches(':disabled')).toBe(true)
+  fireEvent.change(screen.getByLabelText('账号'), { target: { value: 'demo-2' } })
+  expect(onChange).toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('仅在真实主题命令成功后上报快照，失败不泄露原始错误', async () => {
+  const { onSaved } = setup({ preview: false })
+  const dark = screen.getByRole('radio', { name: '深色' })
+  vi.mocked(setTheme).mockRejectedValueOnce(new Error('internal'))
+  fireEvent.click(dark)
+  expect((await screen.findByRole('alert')).textContent).not.toContain('internal')
+  expect(onSaved).not.toHaveBeenCalled()
+  expect(screen.getByRole('radio', { checked: true })).not.toBe(dark)
+  const next = { ...snapshot, theme: 'dark' } as const
+  vi.mocked(setTheme).mockResolvedValueOnce(next)
+  fireEvent.click(dark)
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith(next))
+  expect(setTheme).toHaveBeenCalledWith('dark')
+})
+
+it('日志、仓库与发布页仅打开固定目标，失败可重试', async () => {
+  setup({ preview: false })
+  expect(screen.getByText(`v${snapshot.version}`)).toBeDefined()
+  vi.mocked(openDestination).mockRejectedValueOnce(new Error('internal'))
+  fireEvent.click(button('打开日志目录'))
+  expect((await screen.findByRole('alert')).textContent).not.toContain('internal')
+  fireEvent.click(button('打开日志目录'))
+  fireEvent.click(button('GitHub 仓库'))
+  fireEvent.click(button('Releases'))
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  expect(vi.mocked(openDestination).mock.calls).toEqual([
+    ['logs'],
+    ['logs'],
+    ['repository'],
+    ['releases'],
+  ])
+})
+
+it('预览仅传递密码是否填写，支持模拟失败、成功及修改后失效', async () => {
+  const { onChange } = setup()
+  expect(screen.getByText(/请只填测试信息/)).toBeDefined()
+  expect(button('验证登录').matches(':disabled')).toBe(true)
+  change('账号', 'fail')
+  change('密码', 'example-only')
+  const input = screen.getByLabelText<HTMLInputElement>('密码')
+  fireEvent.blur(input)
+  expect(input.value).toBe('')
+  expect(input.placeholder).toBe('••••••••')
+  fireEvent.click(button('验证登录'))
+  expect(button('验证中').matches(':disabled')).toBe(true)
+  expect(await screen.findByText('预览验证失败')).toBeDefined()
+  change('账号', 'demo')
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(await screen.findByText('预览验证通过')).toBeDefined()
+  expect(await screen.findByRole('button', { name: '重新验证' })).toBeDefined()
+  change('密码', 'example-only')
+  expect(screen.getByText('未验证')).toBeDefined()
+  expect(JSON.stringify(vi.mocked(onChange).mock.calls)).not.toContain('example-only')
+  expect(fetch).not.toHaveBeenCalled()
+  expect(openDestination).not.toHaveBeenCalled()
+  expect(setTheme).not.toHaveBeenCalled()
+})
+
+it('非法地址与账号不覆盖上次有效值，均修正后才取消离开提示', () => {
+  const preferences = { ...defaultPreferences, account: 'demo', hasPassword: true, verified: true }
+  const { onChange, onInvalidChange } = setup({ preferences })
+  change('网站地址', 'https://demo:sample@example.org/')
+  expect(screen.getByText('未验证')).toBeDefined()
+  expect(onChange).toHaveBeenLastCalledWith({ ...preferences, verified: false })
+  change('账号', 'a b')
+  change('网站地址', 'https://example.org/')
+  expect(onInvalidChange).toHaveBeenLastCalledWith(true)
+  expect(button('验证登录').matches(':disabled')).toBe(true)
+  change('账号', 'demo-2')
+  expect(onInvalidChange).toHaveBeenLastCalledWith(false)
+  expect(button('验证登录').matches(':disabled')).toBe(false)
+})
+
+it('编辑或卸载使进行中的预览验证失效，旧结果不覆盖新输入', async () => {
+  const preferences = { ...defaultPreferences, account: 'demo', hasPassword: true }
+  const { onChange, unmount } = setup({ preferences })
+  fireEvent.click(button('验证登录'))
+  change('账号', 'demo-2')
+  await act(() => new Promise<number>(resolve => requestAnimationFrame(resolve)))
+  expect(screen.getByText('未验证')).toBeDefined()
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...preferences, account: 'demo-2' })
+  fireEvent.click(button('验证登录'))
+  unmount()
+  await act(() => new Promise<number>(resolve => requestAnimationFrame(resolve)))
+  expect(onChange).toHaveBeenCalledTimes(1)
+})
+
+it('预览偏好按默认值展示并独立更新，不触发系统操作', () => {
+  const { onChange } = setup()
+  const startup = screen.getByRole('switch', { name: '开机启动', checked: false })
+  const notifications = screen.getByRole('switch', { name: '系统通知', checked: true })
+  fireEvent.click(startup)
+  fireEvent.click(notifications)
+  expect(onChange).toHaveBeenLastCalledWith({
+    ...defaultPreferences,
+    autostart: true,
+    notifications: false,
+  })
+  expect(setTheme).not.toHaveBeenCalled()
+  expect(openDestination).not.toHaveBeenCalled()
+})
+
+it('确认区默认聚焦取消，Esc 归还焦点、移出取消、仅展开一项，清空后不可重复操作', () => {
+  const { onClear, onReset } = setup()
+  const clear = button('清空本地记录')
+  fireEvent.click(clear)
+  expect(document.activeElement).toBe(button('取消'))
+  fireEvent.keyDown(button('取消'), { key: 'Escape' })
+  expect(document.activeElement).toBe(clear)
+  expect(screen.queryByText('确认清空')).toBeNull()
+  fireEvent.click(clear)
+  act(() => button('打开日志目录').focus())
+  expect(screen.queryByText('确认清空')).toBeNull()
+  fireEvent.click(button('恢复默认设置'))
+  fireEvent.click(clear)
+  expect(screen.queryByText('确认恢复')).toBeNull()
+  expect(onClear).not.toHaveBeenCalled()
+  expect(onReset).not.toHaveBeenCalled()
+  fireEvent.click(button('确认清空'))
+  expect(onClear).toHaveBeenCalledTimes(1)
+  expect(screen.getByText('暂无预览记录')).toBeDefined()
+  fireEvent.click(clear)
+  expect(screen.queryByText('确认清空')).toBeNull()
+})
+
+it('恢复失败保留确认区，重试期间阻止重复提交并等待父级完成后收起', async () => {
+  let finish: () => void = () => {}
+  const pending = new Promise<void>(resolve => {
+    finish = resolve
+  })
+  const onReset = vi.fn().mockRejectedValueOnce(new Error('internal')).mockReturnValueOnce(pending)
+  const { onClear } = setup({ onReset })
+  const reset = button('恢复默认设置')
+  fireEvent.click(reset)
+  fireEvent.click(button('确认恢复'))
+  expect((await screen.findByRole('alert')).textContent).not.toContain('internal')
+  expect(document.activeElement).toBe(button('取消'))
+  fireEvent.click(button('确认恢复'))
+  fireEvent.click(button('确认恢复'))
+  expect(onReset).toHaveBeenCalledTimes(2)
+  expect(button('确认恢复').matches(':disabled')).toBe(true)
+  await act(async () => finish())
+  expect(screen.queryByText('确认恢复')).toBeNull()
+  expect(document.activeElement).toBe(reset)
+  expect(onClear).not.toHaveBeenCalled()
+})

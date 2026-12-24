@@ -1,6 +1,6 @@
 # NotLate
 
-面向 macOS 和 Windows 的轻量托盘式考勤助手。当前为桌面工程基座：提供系统托盘、单实例、应用设置和主题偏好。**尚未接入企业服务，不接收凭据、不查询或提交考勤。** 后续仅用于真实到离岗且企业明确授权的操作，安全传输和验证条件确认前不启用自动执行。
+面向 macOS 和 Windows 的轻量托盘式考勤助手。当前已接入本地计划、官方节假日、记录、日志、开机启动、系统通知和外观持久化。**尚未接入企业服务，不接收真实密码、不查询或提交考勤。** 后续仅用于真实到离岗且企业明确授权的操作，安全传输和验证条件确认前不启用自动执行。
 
 ## 本地开发
 
@@ -15,7 +15,11 @@ pnpm dev
 
 `pnpm dev` 同时启动 Tauri 和仅监听 `127.0.0.1:1420` 的 Vite。`pnpm dev:web` 是内部前端入口，普通浏览器不提供桌面 IPC。开发版和本地构建共享应用标识，切换前先从托盘退出旧实例。
 
-首次交互打开应用设置。选择浅色、深色或跟随系统后，Rust 原子写入应用配置目录下的 `appearance.json`；保存失败保留原设置。之后手动启动显示托盘面板，重复启动激活现有实例。点击托盘图标切换面板，失焦或按 Esc 收起。关闭设置窗口仍驻留，使用面板上的退出按钮结束进程。
+`pnpm dev:preview` 使用独立标识 `io.github.oljc.notlate.preview`，只在本地展示界面样例，不联网、不写入计划或记录、不执行考勤。预览与正式开发实例可分开验证，但仍共用 `127.0.0.1:1420`。
+
+首次交互打开应用设置。主题写入应用配置目录下的 `appearance.json`，计划与偏好写入 `config.json`，执行记录写入应用数据目录下的 `records.json`，诊断日志写入应用日志目录。保存失败保留上次有效配置；配置损坏时恢复默认并关闭自动执行。开机启动在系统操作成功后才保存偏好：macOS 写入 `~/Library/LaunchAgents/io.github.oljc.notlate.plist` 并以 `--silent` 启动，Windows 写入当前用户 Run 项。之后手动启动显示托盘面板，重复启动激活现有实例。点击托盘图标切换面板，失焦或按 Esc 收起。托盘入口打开考勤计划、执行记录或应用设置。关闭功能窗口仍驻留，使用面板上的退出按钮结束进程。
+
+内置 2025、2026 年国务院办公厅放假安排。未覆盖年份仅按星期展示并提示，自动计划不会把未知日期当作已确认工作日。固定默认时刻、换季日期、下班截止时间和考勤时区仍待确认；当前日期计算暂按 UTC+8 候选处理。
 
 ## 检查与构建
 
@@ -29,11 +33,24 @@ pnpm build        # 类型检查、Vite 生产构建、Tauri Release 二进制�
 
 默认输出为 `dist/` 和 `src-tauri/target/release/notlate`（Windows 为 `notlate.exe`）。传入 `--silent` 验证仅托盘启动；该参数不会注册系统自启动。验证时检查首次打开、重复运行、托盘切换、Esc、失焦、设置关闭后重建、主题跨窗口同步和显式退出。
 
-macOS 可用 `pnpm exec tauri build --bundles app -- --locked` 生成 `src-tauri/target/release/bundle/macos/NotLate.app`。本地仅做 ad-hoc 签名，不公证、不发布，请遵循系统和企业安全策略。
+## 安装与发布产物
+
+本地构建安装包：
+
+```sh
+pnpm exec tauri build --bundles dmg -- --locked          # macOS，生成当前架构 DMG
+pnpm exec tauri build --bundles nsis -- --locked         # Windows x64 NSIS
+```
+
+正式发布矩阵为 macOS ARM64 DMG、macOS x64 DMG 和 Windows x64 NSIS EXE，目标系统为 macOS 13+ 与 Windows 10 22H2+。V1.0 通过 GitHub Releases 手动下载，不提供自动更新。版本标签 `vX.Y.Z` 才会触发 `.github/workflows/release.yml` 生成草稿 Release 和 SHA-256 校验文件；普通提交不会完整打包。
+
+当前没有商业签名证书：macOS 使用 ad-hoc 签名且未公证，Windows 安装包未签名。系统或企业设备可能拦截安装。SHA-256 只校验文件完整性，不能替代身份签名。不要关闭系统或企业安全控制。Windows 10 常规支持已结束，兼容不代表安全推荐。
+
+macOS 打开未公证应用时，需在系统设置的隐私与安全性中确认。卸载前先从托盘退出，再删除应用；如曾开启开机启动，同时删除上述 LaunchAgent 或 Windows Run 项。
 
 ## 工程边界
 
-- `src/`：单入口按窗口标识渲染，设置按需加载。`components.json` 配置 shadcn/ui，组件源码在 `src/components/ui/`。语义颜色和降级样式在 `src/styles/globals.css`，共享动效在 `src/lib/motion.ts`。
-- `src-tauri/src/`：`desktop.rs` 管理原生窗口，`state.rs` 管理外观状态和持久化，`commands.rs` 提供窄接口。新增 IPC 时同步检查 `build.rs` 的命令清单、`capabilities/` 的本地 WebView 授权、`src/lib/ipc.ts` 的边界校验和两端测试。
+- `src/`：单入口按窗口标识渲染托盘或功能窗口。`features/{tray,schedule,records,settings}` 承载界面。`components.json` 配置 shadcn/ui，组件源码在 `src/components/ui/`。语义颜色和降级样式在 `src/styles/globals.css`，共享动效在 `src/lib/motion.ts`。
+- `src-tauri/src/`：`desktop.rs` 管理原生窗口，`state.rs` 管理业务状态和持久化，`config.rs`、`calendar.rs`、`records.rs`、`scheduler.rs`、`attendance.rs`、`system.rs`、`storage.rs` 与 `log.rs` 分别处理计划校验、官方日历、记录保留、下次计划计算、执行门禁、开机启动与通知、原子写入和脱敏日志，`commands.rs` 提供窄接口。新增 IPC 时同步检查 `build.rs` 的命令清单、`capabilities/` 的本地 WebView 授权、`src/lib/ipc.ts` 的边界校验和两端测试。
 - 未开放通用文件、Shell、外部导航或远程 IPC 权限。托盘定位和单实例插件仅在 Rust 中使用。不要通过命令行传递凭据或其他敏感数据。
 - 平台目标是 macOS 13+ 和 Windows 10 22H2+（优先 Windows 11）。旧系统 WebView 的 CSS 支持、跨屏缩放与窗口材质需分别实测。Windows 10 常规支持已结束。macOS 原生透明窗口使用 Tauri 的私有 API 选项，不面向 Mac App Store。开发构建不等同于已签名、公证或验收的发行包。

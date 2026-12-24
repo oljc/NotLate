@@ -1,11 +1,15 @@
 @import "tailwindcss" source("../");
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme inline {
   --font-sans: system-ui, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-muted-foreground: var(--muted-foreground);
   --color-surface: var(--surface);
+  --color-control: var(--control);
+  --color-elevated: var(--elevated);
   --color-border: var(--border);
   --color-primary: var(--primary);
   --color-primary-foreground: white;
@@ -17,6 +21,13 @@
 
 @layer base {
   :root {
+    --panel-radius: 12px;
+    --theme-duration: 280ms;
+    --control: #fff;
+    --elevated: #fff;
+    --glass: var(--surface);
+    --canvas: var(--background);
+    --float-shadow: 0 8px 28px #18181b1a, 0 1px 4px #18181b0f;
     --primary: #165dff;
     --background: #fafafa;
     --foreground: #18181b;
@@ -29,7 +40,8 @@
     --destructive: #dc2626;
     color-scheme: light dark;
     color: var(--foreground);
-    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
   }
 
   :root[data-theme="light"] {
@@ -41,6 +53,9 @@
   }
 
   :root.dark {
+    --control: #353539;
+    --elevated: #303034;
+    --float-shadow: 0 8px 28px #0005, 0 1px 4px #0002;
     --background: #18181b;
     --foreground: #fafafa;
     --muted-foreground: #a1a1aa;
@@ -52,35 +67,205 @@
     --destructive: #f87171;
   }
 
+  html,
   body {
-    font-size: 14px;
+    background: transparent;
+  }
+
+  body {
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
   #root {
     min-height: 100vh;
-    background: var(--background);
+    background: var(--canvas);
+    transition: background-color var(--theme-duration);
+  }
+
+  :root[data-os="macos"] .workspace {
+    padding-top: 28px;
+  }
+
+  :root[data-window="tray"],
+  :root[data-window="tray"] body,
+  :root[data-window="tray"] #root {
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  :root,
+  .surface,
+  .floating-layer,
+  .field {
     transition:
-      background-color 250ms,
-      color 250ms;
+      background-color var(--theme-duration),
+      color var(--theme-duration);
   }
 
   @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
-    #root {
-      background: color-mix(in srgb, var(--background) 84%, transparent);
+    :root {
+      --canvas: rgb(246 247 250 / 34%);
+      --glass: rgb(255 255 255 / 74%);
+      --control: rgb(255 255 255 / 82%);
+      --elevated: rgb(255 255 255 / 96%);
     }
+    :root.dark {
+      --canvas: rgb(16 16 20 / 38%);
+      --glass: rgb(255 255 255 / 9%);
+      --control: rgb(255 255 255 / 13%);
+      --elevated: rgb(44 44 48 / 96%);
+    }
+  }
+
+  button:enabled,
+  label:has(input:enabled) {
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  input {
+    user-select: text;
   }
 
   :focus-visible {
     outline: 2px solid var(--primary-text);
-    outline-offset: 3px;
+    outline-offset: 2px;
+  }
+
+  :is(.floating-layer, dialog):focus,
+  :is(.floating-layer, dialog):focus-visible {
+    outline: none;
+  }
+}
+
+@layer components {
+  .page-body {
+    container: page / inline-size;
+  }
+
+  .page-body > .stack > :is(.surface, .two-col) {
+    animation: section-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) 45ms backwards;
+  }
+
+  .page-body > .stack > :nth-child(2) {
+    animation-delay: 90ms;
+  }
+  .page-body > .stack > :nth-child(3) {
+    animation-delay: 135ms;
+  }
+  .page-body > .stack > :nth-child(4) {
+    animation-delay: 180ms;
+  }
+
+  .surface {
+    background: var(--glass);
+    border-radius: var(--panel-radius);
+    min-width: 0;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 42%);
+  }
+
+  :root.dark .surface {
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
+  }
+
+  .section-title {
+    @apply flex items-center gap-2 text-sm font-semibold;
+  }
+
+  .stack {
+    @apply flex min-w-0 flex-col gap-4;
+  }
+
+  .two-col {
+    @apply grid min-w-0 grid-cols-2 gap-4;
+  }
+
+  @container page (width < 520px) {
+    .two-col {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .field {
+    @apply h-9 w-full min-w-0 rounded-lg bg-control px-3 text-[13px] tabular-nums placeholder:text-muted-foreground disabled:opacity-55;
+  }
+
+  .field:focus-within {
+    box-shadow: 0 0 0 2px var(--primary-text);
+    outline: none;
+  }
+
+  .icon-button {
+    @apply inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 enabled:hover:bg-foreground/7 enabled:hover:text-foreground disabled:opacity-40;
+  }
+
+  .icon-button svg {
+    transition: scale 160ms;
+  }
+
+  .icon-button:enabled:hover svg {
+    scale: 1.06;
+  }
+
+  .icon-button:enabled:active svg {
+    scale: 0.9;
+  }
+
+  .floating-layer {
+    background: var(--elevated);
+    box-shadow: var(--float-shadow);
+    animation: float-in 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  [data-slot="tooltip-content"] {
+    animation-duration: 160ms;
+    box-shadow: 0 2px 12px #0002;
+  }
+
+  .floating-layer[data-state="closed"] {
+    animation: float-out 150ms ease-in;
+  }
+}
+
+@keyframes section-enter {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+}
+
+@keyframes float-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes float-out {
+  to {
+    opacity: 0;
+    transform: scale(0.96);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #root,
-  button,
-  label {
-    transition: none;
+  :root {
+    --theme-duration: 0ms;
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s;
+    animation: none;
+    scroll-behavior: auto;
     scale: none;
   }
 }
