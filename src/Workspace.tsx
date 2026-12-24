@@ -164,13 +164,16 @@ export default function Workspace({
     }
   }
 
-  async function persistPreferences(next: typeof preferences) {
+  async function persistPreferences(next: typeof preferences, password?: string) {
     if (preview) {
-      setPreferences(next)
+      setPreferences({
+        ...next,
+        hasPassword: password === undefined ? next.hasPassword : password.length > 0,
+      })
       return
     }
     try {
-      apply(await savePreferences(next))
+      apply(await savePreferences(next, password))
     } catch {
       setSaveError('未能保存设置，已保留上次有效配置。')
     }
@@ -326,7 +329,7 @@ export default function Workspace({
                 onSaved={onSaved}
                 preview={preview}
                 preferences={preferences}
-                onChange={value => void persistPreferences(value)}
+                onChange={(value, password) => void persistPreferences(value, password)}
                 onInvalidChange={setInvalid}
                 onClear={() => void clear()}
                 onReset={reset}

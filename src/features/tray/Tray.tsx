@@ -18,7 +18,14 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { Wordmark } from '@/components/Wordmark'
-import { type DesktopSnapshot, hidePanel, openPage, quitApp } from '@/lib/ipc'
+import {
+  attemptAttendance,
+  type DesktopSnapshot,
+  hidePanel,
+  openPage,
+  quitApp,
+  refreshAttendance,
+} from '@/lib/ipc'
 import { enter } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { usePreview } from './preview'
@@ -97,14 +104,16 @@ function Panel({
   sample,
 }: PanelProps & { sample?: Preview }) {
   const [error, setError] = useState('')
+  const [target, setTarget] = useState<'start' | 'end'>('start')
+  const [busy, setBusy] = useState(false)
   const reduced = useReducedMotion()
   const animate = visible && !reduced
   const automatic = sample ? enabled : snapshot.enabled
-  const target = sample?.target ?? 'start'
-  const status = sample?.cards[target].status ?? 'offline'
+  const selected = sample?.target ?? target
+  const status = sample?.cards[selected].status ?? 'offline'
   const done = status === 'success' || status === 'completed'
   const needsRefresh = sample?.refreshFailed || sample?.loading
-  const action = mainAction(needsRefresh ? 'loading' : status, names[target], !!sample?.rest)
+  const action = mainAction(needsRefresh ? 'loading' : status, names[selected], !!sample?.rest)
   const ActionIcon = sample?.refreshing ? LoaderCircle : action.icon
   let trayStatus: TrayStatus = automatic ? 'normal' : 'paused'
   if (sample?.error || sample?.unknown) trayStatus = 'error'
@@ -124,8 +133,21 @@ function Panel({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const canAct = sample && !sample.busy && !needsRefresh && !done
-  const refreshLabel = sample ? '刷新考勤状态' : '未接入考勤服务'
+  const canAct = sample ? !sample.busy && !needsRefresh && !done : !busy
+  const refreshLabel = '刷新考勤状态'
+
+  async function run(task: () => Promise<{ message: string }>) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      setError((await task()).message)
+    } catch {
+      setError('企业服务请求没有完成，未提交考勤。')
+    } finally {
+      setBusy(false)
+    }
+  }
   let next = sample?.plan?.label ?? snapshot.next?.label ?? '暂无计划'
   if (sample && !automatic) next = '已暂停'
   if (!sample && !automatic) next = snapshot.next?.label ?? '已暂停'
@@ -168,8 +190,11 @@ function Panel({
               type="button"
               aria-label="刷新考勤状态"
               className="icon-button ml-auto"
-              disabled={!sample || sample.busy}
-              onClick={sample?.refresh}
+              disabled={sample ? sample.busy : busy}
+              onClick={() => {
+                if (sample) sample.refresh()
+                else void run(refreshAttendance)
+              }}
             >
               <RefreshCw
                 aria-hidden
@@ -202,18 +227,24 @@ function Panel({
             name={names[key]}
             status={sample?.cards[key].status ?? 'offline'}
             time={sample?.cards[key].time}
-            selected={!!sample && !sample.loading && target === key}
-            disabled={!sample || sample.busy || sample.loading}
+            selected={!sample?.loading && selected === key}
+            disabled={sample ? sample.busy || sample.loading : busy}
             animate={animate}
-            onSelect={() => sample?.select(key)}
+            onSelect={() => {
+              if (sample) sample.select(key)
+              else setTarget(key)
+            }}
           />
         ))}
       </section>
       <Button
         disabled={!canAct}
-        aria-busy={!!sample?.busy}
+        aria-busy={sample ? !!sample.busy : busy}
         aria-live="polite"
-        onClick={sample?.execute}
+        onClick={() => {
+          if (sample) sample.execute()
+          else void run(() => attemptAttendance(selected === 'start' ? 'arrival' : 'departure'))
+        }}
         className={cn(
           'w-full rounded-lg disabled:opacity-100',
           !canAct && !sample?.busy && 'bg-control text-muted-foreground',
@@ -229,9 +260,9 @@ function Panel({
         >
           <ActionIcon
             aria-hidden
-            className={cn(sample?.busy && animate && 'motion-safe:animate-spin')}
+            className={cn((sample?.busy || busy) && animate && 'motion-safe:animate-spin')}
           />
-          {sample?.refreshing ? '正在刷新' : action.text}
+          {sample?.refreshing ? '正在刷新' : busy ? '正在核对接入条件' : action.text}
         </motion.span>
       </Button>
       <section className="surface flex min-h-16 items-center gap-3 px-3 py-2">

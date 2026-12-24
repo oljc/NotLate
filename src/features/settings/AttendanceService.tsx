@@ -3,6 +3,8 @@ import {
   CircleAlert,
   CircleCheck,
   CircleDashed,
+  Eye,
+  EyeOff,
   Globe,
   KeyRound,
   LoaderCircle,
@@ -12,8 +14,9 @@ import {
   UserRound,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { type ComponentProps, useEffect, useRef, useState } from 'react'
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { verifyLogin } from '@/lib/ipc'
 import { cn } from '@/lib/utils'
 import type { Preferences } from './model'
 
@@ -21,7 +24,7 @@ interface ServiceProps {
   preferences: Preferences
   preview: boolean
   disabled: boolean
-  onChange: (value: Preferences) => void
+  onChange: (value: Preferences, password?: string) => void
   onInvalidChange: (invalid: boolean) => void
 }
 
@@ -45,8 +48,9 @@ const STATES = {
 function ServiceField({
   label,
   icon: Icon,
+  trailing,
   ...input
-}: ComponentProps<'input'> & { label: string; icon: LucideIcon }) {
+}: ComponentProps<'input'> & { label: string; icon: LucideIcon; trailing?: ReactNode }) {
   return (
     <label className={input.type === 'url' ? 'col-span-2' : undefined}>
       {label}
@@ -57,11 +61,15 @@ function ServiceField({
           className="pointer-events-none absolute top-2.5 left-3 text-muted-foreground"
         />
         <input
-          className="field pl-9 enabled:hover:bg-elevated aria-invalid:ring-1 aria-invalid:ring-destructive"
+          className={cn(
+            'field pl-9 enabled:hover:bg-elevated aria-invalid:ring-1 aria-invalid:ring-destructive',
+            trailing && 'pr-9',
+          )}
           spellCheck={false}
           autoComplete="off"
           {...input}
         />
+        {trailing}
       </span>
     </label>
   )
@@ -78,13 +86,20 @@ export function AttendanceService({
   const password = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState<Partial<Pick<Preferences, 'address' | 'account'>>>({})
   const [phase, setPhase] = useState<'idle' | 'checking' | 'success' | 'failed'>('idle')
+  const [visible, setVisible] = useState(false)
+  const [typed, setTyped] = useState(false)
+  const [blocked, setBlocked] = useState('')
   const { address, account, verified, hasPassword } = preferences
   const invalid = draft.address !== undefined || draft.account !== undefined
   const canVerify =
-    preview && !disabled && !invalid && !!account && hasPassword && phase !== 'checking'
+    !disabled && !invalid && !!account && (hasPassword || typed) && phase !== 'checking'
   const settled = verified ? 'verified' : 'idle'
   const status = phase === 'idle' || phase === 'success' ? settled : phase
   const [StatusIcon, statusLabel, statusColor] = STATES[status]
+  let statusText = '未验证'
+  if (preview) statusText = statusLabel
+  else if (phase === 'checking') statusText = '验证中'
+  else if (verified) statusText = '已验证'
 
   function edit(field: 'account' | 'address', value: string) {
     if (disabled) return
@@ -95,18 +110,44 @@ export function AttendanceService({
     onInvalidChange(next.address !== undefined || next.account !== undefined)
     setPhase('idle')
     if (valid || verified) {
-      onChange({ ...preferences, [field]: valid ? value : preferences[field], verified: false })
+      onChange({
+        ...preferences,
+        [field]: valid ? value : preferences[field],
+        verified: false,
+      })
     }
   }
 
-  function verify() {
-    if (!canVerify) return
+  function commitPassword() {
+    const value = password.current?.value ?? ''
+    if (!typed) return
+    setTyped(false)
+    onChange({ ...preferences, hasPassword: value.length > 0, verified: false }, value)
     if (password.current) password.current.value = ''
+  }
+
+  async function verify() {
+    if (!canVerify) return
+    commitPassword()
+    if (!preview) {
+      setBlocked('')
+      setPhase('checking')
+      try {
+        const outcome = await verifyLogin()
+        setBlocked(outcome.verified ? '' : outcome.message)
+        if (outcome.verified) onChange({ ...preferences, verified: true })
+      } catch {
+        setBlocked('登录验证没有完成，未发送账号密码。')
+      } finally {
+        setPhase('idle')
+      }
+      return
+    }
     setPhase('checking')
   }
 
   useEffect(() => {
-    if (phase !== 'checking' || disabled) return
+    if (!preview || phase !== 'checking' || disabled) return
     // 在下一帧提交本地样例结果；修改输入或离开页面时取消，不请求网站。
     const frame = requestAnimationFrame(() => {
       const passed = account.toLowerCase() !== 'fail'
@@ -115,13 +156,15 @@ export function AttendanceService({
       else setPhase(reduced ? 'idle' : 'success')
     })
     return () => cancelAnimationFrame(frame)
-  }, [phase, disabled, account, preferences, onChange, reduced])
+  }, [preview, phase, disabled, account, preferences, onChange, reduced])
 
   let error = ''
   if (draft.address !== undefined) {
     error = '请输入完整的 HTTP 或 HTTPS 地址，不含账号、密码、查询参数或片段。'
   } else if (draft.account !== undefined) {
-    error = '请输入不含空格的测试账号。'
+    error = preview ? '请输入不含空格的测试账号。' : '请输入不含空格的账号。'
+  } else if (blocked) {
+    error = blocked
   } else if (phase === 'failed') {
     error = '测试账号 fail 模拟登录失败。请更换测试账号后重新验证。'
   }
@@ -135,7 +178,7 @@ export function AttendanceService({
       <p className="mt-1 text-xs leading-5 text-muted-foreground" id="service-note">
         {preview
           ? '仅作本地预览，不联网。请只填测试信息，账号 fail 可模拟失败。'
-          : '地址和账号可即时保存。HTTP 传输安全尚未确认，密码存储和登录验证暂不可用。'}
+          : '地址、账号和密码即时保存在本地。验证登录会按企业页面流程认证，不会提交考勤。'}
       </p>
       <fieldset
         disabled={disabled}
@@ -166,18 +209,32 @@ export function AttendanceService({
           label="密码"
           icon={KeyRound}
           ref={password}
-          type="password"
+          type={visible ? 'text' : 'password'}
           autoComplete="new-password"
-          disabled={disabled || !preview}
+          disabled={disabled}
           placeholder={hasPassword ? '••••••••' : '未配置'}
+          trailing={
+            <button
+              type="button"
+              className="absolute top-1.5 right-1.5 icon-button"
+              aria-label={visible ? '隐藏密码' : '显示密码'}
+              disabled={disabled}
+              onClick={() => setVisible(current => !current)}
+            >
+              {visible ? <EyeOff aria-hidden size={15} /> : <Eye aria-hidden size={15} />}
+            </button>
+          }
           onChange={event => {
-            if (disabled || !preview) return
+            if (disabled) return
+            setTyped(true)
             setPhase('idle')
-            onChange({ ...preferences, hasPassword: !!event.currentTarget.value, verified: false })
+            onChange({
+              ...preferences,
+              hasPassword: !!event.currentTarget.value || hasPassword,
+              verified: false,
+            })
           }}
-          onBlur={event => {
-            event.currentTarget.value = ''
-          }}
+          onBlur={commitPassword}
         />
       </fieldset>
       <div className="mt-4 flex items-center justify-between gap-3">
@@ -187,7 +244,7 @@ export function AttendanceService({
             size={15}
             className={phase === 'checking' ? 'motion-safe:animate-spin' : ''}
           />
-          {statusLabel}
+          {statusText}
         </div>
         <Button
           className={cn(

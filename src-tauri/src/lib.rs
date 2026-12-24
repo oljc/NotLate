@@ -2,9 +2,10 @@ mod attendance;
 mod calendar;
 mod commands;
 mod config;
-mod credentials;
 mod desktop;
+mod enterprise;
 mod log;
+mod ocr;
 mod records;
 mod scheduler;
 mod state;
@@ -32,6 +33,9 @@ pub fn run() -> tauri::Result<()> {
             commands::set_theme,
             commands::save_plan,
             commands::save_preferences,
+            commands::verify_login,
+            commands::refresh_attendance,
+            commands::attempt_attendance,
             commands::clear_records,
             commands::reset_settings,
             commands::open_page,
@@ -50,6 +54,9 @@ pub fn run() -> tauri::Result<()> {
             app.set_theme(state.snapshot()?.theme.native());
             app.manage(state);
             desktop::install(app.handle())?;
+            if !silent {
+                desktop::request(app.handle(), Action::Activate);
+            }
             if let Ok(snapshot) = app
                 .state::<state::AppState>()
                 .run_due(attendance::Trigger::Startup)
@@ -57,9 +64,6 @@ pub fn run() -> tauri::Result<()> {
                 let _ = app.emit("state-changed", snapshot);
             }
             start_schedule_clock(app.handle().clone());
-            if !silent {
-                desktop::request(app.handle(), Action::Activate);
-            }
             Ok(())
         })
         .build(tauri::generate_context!())?;

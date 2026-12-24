@@ -70,24 +70,41 @@ it('非开发环境即使传入预览开关也不启用样例', () => {
   vi.stubEnv('DEV', false)
   render(<Panel />)
   expect(screen.queryByText(/预览|08:12|18:08/)).toBeNull()
-  expect(button('未接入考勤服务').disabled).toBe(true)
+  expect(button('未接入考勤服务').disabled).toBe(false)
 })
 
-it('正式态不显示样例或推断日类型，只有桌面入口和 Esc 可调用 IPC', () => {
+it('正式态不显示样例或推断日类型，刷新和打卡只做登录与只读检查', async () => {
   const view = render(<Panel preview={false} />)
   expect(screen.queryByText(/预览|08:12|18:08/)).toBeNull()
   expect(screen.getByText('工作日')).toBeDefined()
   expect(screen.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false)
-  for (const control of [
-    button(/上班/),
-    button(/下班/),
-    button('刷新考勤状态'),
-    button('未接入考勤服务'),
-    screen.getByRole<HTMLButtonElement>('switch', { name: '自动执行', checked: false }),
-  ]) {
-    expect(control.disabled).toBe(true)
-    fireEvent.click(control)
-  }
+  const automatic = screen.getByRole<HTMLButtonElement>('switch', {
+    name: '自动执行',
+    checked: false,
+  })
+  expect(automatic.disabled).toBe(true)
+  fireEvent.click(automatic)
+  ipc.mockResolvedValue({
+    verified: false,
+    submitted: false,
+    webviewCreated: true,
+    code: 'PAGE_OBSERVED',
+    message: '登录未完成，仍停留在登录页',
+    page: 'casLogin',
+  })
+  fireEvent.click(button('刷新考勤状态'))
+  expect(await screen.findByText('登录未完成，仍停留在登录页')).toBeDefined()
+  fireEvent.click(button(/下班/))
+  ipc.mockResolvedValue({
+    verified: false,
+    submitted: false,
+    webviewCreated: true,
+    code: 'PAGE_OBSERVED',
+    message: '已登录并完成只读检查，未提交考勤',
+    page: 'casLogin',
+  })
+  fireEvent.click(button('未接入考勤服务'))
+  expect(await screen.findByText('已登录并完成只读检查，未提交考勤')).toBeDefined()
   for (const name of ['考勤计划', '执行记录', '应用设置', '退出 NotLate']) {
     fireEvent.click(button(name))
   }
@@ -96,6 +113,8 @@ it('正式态不显示样例或推断日类型，只有桌面入口和 Esc 可�
   view.unmount()
   fireEvent.keyDown(window, { key: 'Escape' })
   expect(ipc.mock.calls).toEqual([
+    ['refresh_attendance'],
+    ['attempt_attendance', { shift: 'departure' }],
     ['open_page', { page: 'schedule' }],
     ['open_page', { page: 'records' }],
     ['open_page', { page: 'settings' }],

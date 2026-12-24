@@ -42,7 +42,7 @@ NotLate 是面向 macOS / Windows 的轻量托盘式考勤助手，仅用于真�
 - Rust 是业务状态、规则、调度及持久化的唯一事实来源；React 使用原生状态与轻量 IPC 封装。
 - 本地 JSON 持久化，无数据库、云服务或独立 Node 后端；不引入 Electron、额外 Chromium、Next.js、Router、Redux、Zustand、TanStack Query、Axios、RHF/Zod、ECharts、i18n 等无当前需求的框架。
 - 依赖选择按实际价值评估必要性、现有能力重叠、维护、安全、许可证、体积、运行成本及跨平台支持。优先原生、现有技术栈和官方成熟方案；禁止自行设计密码学算法。
-- Tauri 插件、OCR、加密、原生窗口材质等候选实现以 TDD 和实际开发验证为准，候选不等于批准安装。
+- Tauri 插件、OCR、原生窗口材质等候选实现以 TDD 和实际开发验证为准，候选不等于批准安装。
 - 前端仅用 pnpm，固定 packageManager 版本，提交 pnpm-lock.yaml；CI 使用 frozen lockfile。Rust 提交 Cargo.lock，构建使用 --locked。不混用包管理器、不直接修改 node_modules、不建立无必要 monorepo。
 - 初始化时选择相互兼容的稳定版本；Node LTS、pnpm、Rust 工具链及核心前端/Tauri 工具链精确固定，普通依赖使用兼容版本范围。GitHub Actions 优先固定完整 commit SHA。禁止长期使用 latest 或无理由预发行版本。
 - 功能开发时清理本次废弃依赖；发布前检查漏洞、许可证、重复依赖及体积。安全更新优先；重大升级须确认。不强制 dedupe、删除锁文件或强行解决冲突。不默认引入 Dependabot、Renovate、Knip、depcheck。使用 pnpm outdated/audit/list/why、cargo tree/-d 等现有工具；Rust 漏洞审计方式待落实，cargo tree 不替代漏洞审计。
@@ -88,7 +88,7 @@ src-tauri/
 
 - 单项目、单前端入口，按窗口 label 渲染；低频模块按需加载。
 - 前端依赖方向：入口/窗口 → features → shared；共享模块不得反向依赖业务。跨 feature 通过必要公开接口协作；内部相对路径，跨目录使用 `@/`；不强制 barrel exports。
-- Rust 使用轻量模块化单体：commands 薄入口，attendance 业务执行与结果，scheduler 调度，calendar 日历，integration 企业交互，storage JSON/加密，desktop 系统集成，settings/state/error 管理配置、共享状态与错误。业务与基础设施职责分离，避免循环依赖；默认私有、最小可见性。
+- Rust 使用轻量模块化单体：commands 薄入口，attendance 业务执行与结果，scheduler 调度，calendar 日历，integration 企业交互，storage JSON，desktop 系统集成，settings/state/error 管理配置、共享状态与错误。业务与基础设施职责分离，避免循环依赖；默认私有、最小可见性。
 - 英文语义命名：前端目录及普通 TS 文件 kebab-case，组件文件 PascalCase，Hooks camelCase，shadcn 保持官方命名；TS 变量/函数 camelCase，类型 PascalCase，静态常量 UPPER_SNAKE_CASE；Rust 模块/函数/变量 snake_case，类型/Trait PascalCase，常量 UPPER_SNAKE_CASE；CSS 变量及资源 kebab-case。文档大写命名。保留第三方生成代码惯例，不强制无意义后缀。
 
 ## 5. React / TypeScript
@@ -127,9 +127,9 @@ src-tauri/
 - 仅在企业授权范围内处理真实考勤，不伪造到离岗、绕过认证、设备验证、风险控制或监督机制。服务端考勤结果与规则权威；自动执行不得历史补打、重复覆盖已确认记录或处理提前离岗警告。未知结果先查询，不盲目重试。
 - 企业 WebView 与应用 UI 隔离：独立最小权限 capabilities、CSP、来源及导航限制；不得访问应用 IPC、本地文件、Shell 或应用凭据接口。任务按需创建/销毁，验证会话清理，不持久化企业 Cookie/Token，不做指纹伪装或关闭安全检查。
 - 当前目标站点 HTTP 的传输安全尚未解决；在获得安全传输方案及符合企业要求的验证前，不发送真实凭据。验证码自动化仅限明确授权的流程，识别失败停止当前认证；本地 OCR 候选方案须验证准确率及资源开销，不使用外部识别服务。
-- 账户及加密密码存于本地 JSON，密钥仅由 OS 安全存储保管；Rust 负责加解密，使用成熟认证加密实现，算法与依赖待验证。禁止明文、硬编码密钥、Base64 充当加密、明文回退及向前端返回完整已存密码。密钥不可用时安全失败。
+- 网站地址、账号和密码作为普通本地配置写入应用目录下的 `config.json`，复用现有原子写入并限制文件权限。接受本机明文存储风险，不引入专用凭据加密、系统密钥库或额外凭据模块。禁止向前端快照、日志、错误信息和测试输出返回完整已存密码；密码框默认遮蔽。
 - 输入与 IPC 参数校验、最小文件权限、敏感信息脱敏；不得提交或记录真实密码、密钥、会话、验证码等敏感信息，不向第三方传输企业数据。CI 权限最小化，审查依赖供应链与许可证。
-- 本地 JSON 按职责拆分，原子写入，无默认备份快照。配置损坏恢复默认并关闭自动执行、明确提示；凭据失败重新配置；记录损坏提示并按已确认策略重置。破坏性操作须确认。记录滚动保留 30 天；诊断日志与业务记录分离，UTF-8，生产 INFO/WARN/ERROR、开发 DEBUG，目标单文件 2 MB、最多 5 份，不上传。
+- 本地 JSON 按职责拆分，原子写入，无默认备份快照。配置损坏恢复默认并关闭自动执行、明确提示；记录损坏提示并按已确认策略重置。破坏性操作须确认。记录滚动保留 30 天；诊断日志与业务记录分离，UTF-8，生产 INFO/WARN/ERROR、开发 DEBUG，目标单文件 2 MB、最多 5 份，不上传。
 
 ### 性能与生命周期
 
@@ -156,7 +156,7 @@ src-tauri/
 
 风险驱动测试：Rust Test + Vitest + React Testing Library（必要 DOM 环境作为开发依赖），辅以 macOS/Windows 原生人工验收。不默认引入 Jest、Cypress、Playwright、Storybook、独立 Mock Server 或复杂 E2E 基础设施。
 
-- 优先覆盖时间窗口、工作日/调休、跨日、休眠恢复、调度取消、重复触发、未知结果、超时、加密/密钥异常、原子写入、损坏恢复、记录清理、IPC 契约及关键 UI 交互。关键 Bug 补回归测试，不追求形式化覆盖率。
+- 优先覆盖时间窗口、工作日/调休、跨日、休眠恢复、调度取消、重复触发、未知结果、超时、原子写入、损坏恢复、记录清理、IPC 契约及关键 UI 交互。关键 Bug 补回归测试，不追求形式化覆盖率。
 - 前端测试就近 `*.test.ts(x)`，共享 setup 按需置于 `src/test/`；Rust 单元测试 `#[cfg(test)] mod tests`，跨模块集成测试置于 `src-tauri/tests/`。
 - 测试命名描述行为与结果，Arrange/Act/Assert，固定或可控时钟、隔离临时目录、独立数据；避免依赖顺序、共享可变状态、任意固定等待及过度 Mock。企业测试使用模拟或明确授权测试环境，不产生虚假考勤。
 
@@ -183,4 +183,4 @@ src-tauri/
 
 ## 11. 当前实施状态
 
-本文件记录已确认工程决策，不代表项目已初始化、依赖已安装或测试已通过。PRD/TDD/DESIGN 须实际落盘并核对。按用户决定，不单独建设 PoC；在真实开发中验证并受控修正。HTTP 安全传输、企业授权集成契约、OCR、加密与密钥存储、WebView 隔离和会话释放、原生电源事件、窗口材质、跨平台构建及性能预算均须实际验证。具体版本、插件、超时/重试参数及未确定的业务默认值不得擅自补定。
+本文件记录已确认工程决策，不代表项目已初始化、依赖已安装或测试已通过。PRD/TDD/DESIGN 须实际落盘并核对。按用户决定，不单独建设 PoC；在真实开发中验证并受控修正。HTTP 安全传输、企业授权集成契约、OCR、WebView 隔离和会话释放、原生电源事件、窗口材质、跨平台构建及性能预算均须实际验证。具体版本、插件、超时/重试参数及未确定的业务默认值不得擅自补定。

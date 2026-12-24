@@ -1,11 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { type ComponentProps, useState } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { type DesktopSnapshot, openDestination, setTheme } from '@/lib/ipc'
+import { type DesktopSnapshot, openDestination, setTheme, verifyLogin } from '@/lib/ipc'
 import { defaultPreferences, type Preferences } from './model'
 import Settings from './Settings'
 
-vi.mock('@/lib/ipc', () => ({ setTheme: vi.fn(), openDestination: vi.fn() }))
+vi.mock('@/lib/ipc', () => ({ setTheme: vi.fn(), openDestination: vi.fn(), verifyLogin: vi.fn() }))
 
 const snapshot: DesktopSnapshot = {
   page: 'settings',
@@ -25,9 +25,13 @@ const change = (label: string, value: string) =>
 
 function Page(props: ComponentProps<typeof Settings>) {
   const [preferences, setPreferences] = useState(props.preferences)
-  function update(next: Preferences) {
-    props.onChange(next)
-    setPreferences(next)
+  function update(next: Preferences, password?: string) {
+    if (password === undefined) props.onChange(next)
+    else props.onChange(next, password)
+    setPreferences({
+      ...next,
+      hasPassword: password === undefined ? next.hasPassword : password.length > 0,
+    })
   }
   return <Settings {...props} preferences={preferences} onChange={update} />
 }
@@ -63,18 +67,35 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
-it('真实态保存地址和账号，禁用密码与登录验证，不显示预览验证结果', () => {
+it('真实态保存地址、账号和密码，验证登录按企业页面流程认证', async () => {
   const { onChange } = setup({
     preview: false,
-    preferences: { ...defaultPreferences, account: 'demo', hasPassword: false, verified: false },
+    preferences: { ...defaultPreferences, account: 'demo', hasPassword: true, verified: false },
   })
-  expect(screen.getByText(/HTTP 传输安全/)).toBeDefined()
+  vi.mocked(verifyLogin).mockResolvedValue({
+    verified: false,
+    submitted: false,
+    webviewCreated: true,
+    code: 'PAGE_OBSERVED',
+    message: '登录未完成，仍停留在登录页',
+    page: 'casLogin',
+  })
+  expect(screen.getByText(/不会提交考勤/)).toBeDefined()
   expect(screen.getByText('未验证')).toBeDefined()
   expect(screen.getByDisplayValue('demo')).toBeDefined()
-  expect(screen.getByLabelText('密码').matches(':disabled')).toBe(true)
-  expect(button('验证登录').matches(':disabled')).toBe(true)
+  expect(screen.getByLabelText('密码').matches(':disabled')).toBe(false)
+  expect(button('验证登录').matches(':disabled')).toBe(false)
+  fireEvent.click(button('验证登录'))
+  expect(await screen.findByText('登录未完成，仍停留在登录页')).toBeDefined()
+  expect(verifyLogin).toHaveBeenCalledTimes(1)
+  expect(screen.getByText('未验证')).toBeDefined()
   fireEvent.change(screen.getByLabelText('账号'), { target: { value: 'demo-2' } })
+  fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'local-only' } })
+  fireEvent.blur(screen.getByLabelText('密码'))
   expect(onChange).toHaveBeenCalled()
+  expect(JSON.stringify(vi.mocked(onChange).mock.calls)).toContain('local-only')
+  fireEvent.click(screen.getByRole('button', { name: '显示密码' }))
+  expect(screen.getByLabelText<HTMLInputElement>('密码').type).toBe('text')
   expect(fetch).not.toHaveBeenCalled()
 })
 
@@ -130,7 +151,9 @@ it('预览仅传递密码是否填写，支持模拟失败、成功及修改后�
   expect(await screen.findByRole('button', { name: '重新验证' })).toBeDefined()
   change('密码', 'example-only')
   expect(screen.getByText('未验证')).toBeDefined()
-  expect(JSON.stringify(vi.mocked(onChange).mock.calls)).not.toContain('example-only')
+  expect(
+    vi.mocked(onChange).mock.calls.every(([preferences]) => !('password' in preferences)),
+  ).toBe(true)
   expect(fetch).not.toHaveBeenCalled()
   expect(openDestination).not.toHaveBeenCalled()
   expect(setTheme).not.toHaveBeenCalled()

@@ -1,8 +1,7 @@
 use crate::{
     attendance::{self, Trigger},
     calendar::{self, DayMark},
-    config::{Config, Plan, Preferences},
-    credentials,
+    config::{Config, Plan, PreferenceUpdate},
     log::Logger,
     records::{ExecutionRecord, RecordFile},
     scheduler::{self, NextRun},
@@ -117,6 +116,7 @@ pub(crate) struct AppState {
     logger: Logger,
     inner: Mutex<Inner>,
     busy: AtomicBool,
+    session_verified: AtomicBool,
 }
 
 impl AppState {
@@ -166,7 +166,12 @@ impl AppState {
                 records,
             }),
             busy: AtomicBool::new(false),
+            session_verified: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn set_session_verified(&self, verified: bool) {
+        self.session_verified.store(verified, Ordering::SeqCst);
     }
 
     pub(crate) fn run_due(&self, trigger: Trigger) -> io::Result<AppSnapshot> {
@@ -228,6 +233,19 @@ impl AppState {
         self.app_snapshot()
     }
 
+    pub(crate) fn service_login(&self) -> io::Result<(String, String, String)> {
+        let inner = self.lock()?;
+        Ok((
+            inner.config.preferences.address.clone(),
+            inner.config.preferences.account.clone(),
+            inner.config.preferences.password.clone(),
+        ))
+    }
+
+    pub(crate) fn log(&self, level: &str, message: &str) {
+        self.logger.write(level, message);
+    }
+
     pub(crate) fn snapshot(&self) -> io::Result<Snapshot> {
         self.inner
             .lock()
@@ -249,7 +267,10 @@ impl AppState {
                 overrides: inner.config.plan.overrides.clone(),
                 calendar: calendar::official(),
             },
-            preferences: public_preferences(&inner.config.preferences),
+            preferences: public_preferences(
+                &inner.config.preferences,
+                self.session_verified.load(Ordering::SeqCst),
+            ),
             records: inner.records.records.clone(),
             calendar_years: calendar::covered_years().to_vec(),
         })
@@ -321,16 +342,28 @@ impl AppState {
         self.app_snapshot()
     }
 
-    pub(crate) fn save_preferences(&self, preferences: Preferences) -> io::Result<AppSnapshot> {
+    pub(crate) fn save_preferences(
+        &self,
+        preferences: PreferenceUpdate,
+    ) -> io::Result<AppSnapshot> {
         preferences.validate().map_err(io::Error::other)?;
         let mut inner = self.lock()?;
         if preferences.autostart != inner.config.preferences.autostart {
             system::set_autostart(preferences.autostart)
                 .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
         }
+        let credentials_changed = preferences.address != inner.config.preferences.address
+            || preferences.account != inner.config.preferences.account
+            || preferences.password.is_some();
         let mut config = inner.config.clone();
         config.preferences.address = preferences.address;
         config.preferences.account = preferences.account;
+        if let Some(password) = preferences.password {
+            config.preferences.password = password;
+        }
+        if credentials_changed {
+            self.session_verified.store(false, Ordering::SeqCst);
+        }
         config.preferences.autostart = preferences.autostart;
         config.preferences.notifications = preferences.notifications;
         write_json(&self.config_path, &config)?;
@@ -356,6 +389,7 @@ impl AppState {
         let mut inner = self.lock()?;
         let account = inner.config.preferences.account.clone();
         let address = inner.config.preferences.address.clone();
+        let password = inner.config.preferences.password.clone();
         if inner.config.preferences.autostart {
             system::set_autostart(false)
                 .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
@@ -363,6 +397,7 @@ impl AppState {
         let mut config = Config::default();
         config.preferences.account = account;
         config.preferences.address = address;
+        config.preferences.password = password;
         write_json(&self.config_path, &config)?;
         write_json(
             &self.appearance_path,
@@ -378,7 +413,8 @@ impl AppState {
         inner.snapshot.storage_warning = false;
         inner.snapshot.config_warning = false;
         inner.snapshot.first_launch = false;
-        self.logger.write("INFO", "已恢复默认设置并保留账号");
+        self.session_verified.store(false, Ordering::SeqCst);
+        self.logger.write("INFO", "已恢复默认设置并保留账号信息");
         let desktop = inner.snapshot.clone();
         drop(inner);
         Ok((desktop, self.app_snapshot()?))
@@ -391,12 +427,15 @@ impl AppState {
     }
 }
 
-fn public_preferences(preferences: &Preferences) -> PublicPreferences {
+fn public_preferences(
+    preferences: &crate::config::Preferences,
+    verified: bool,
+) -> PublicPreferences {
     PublicPreferences {
         address: preferences.address.clone(),
         account: preferences.account.clone(),
-        has_password: credentials::has_password(),
-        verified: false,
+        has_password: !preferences.password.is_empty(),
+        verified,
         autostart: preferences.autostart,
         notifications: preferences.notifications,
     }
@@ -583,6 +622,34 @@ mod tests {
             serde_json::to_value(loaded.app_snapshot()?)?["plan"]["times"]["arrival"],
             serde_json::json!({ "mode": "fixed", "start": "08:12" })
         );
+        fs::remove_dir_all(dir)
+    }
+
+    #[test]
+    fn stores_password_in_config_but_never_returns_it_in_snapshots() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("notlate-password-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        let state = AppState::load_in(&dir, &dir, &dir.join("logs"));
+        state.save_preferences(crate::config::PreferenceUpdate {
+            address: "http://neis.ffcs.cn/".into(),
+            account: "demo".into(),
+            password: Some("local-only".into()),
+            autostart: false,
+            notifications: true,
+        })?;
+        let snapshot = serde_json::to_value(state.app_snapshot()?)?;
+        assert_eq!(snapshot["preferences"]["hasPassword"], true);
+        assert!(snapshot["preferences"].get("password").is_none());
+        assert!(!snapshot.to_string().contains("local-only"));
+        let saved = fs::read_to_string(dir.join("config.json"))?;
+        assert!(saved.contains("local-only"));
+        state.reset_settings()?;
+        let loaded = AppState::load_in(&dir, &dir, &dir.join("logs"));
+        let snapshot = serde_json::to_value(loaded.app_snapshot()?)?;
+        assert_eq!(snapshot["preferences"]["account"], "demo");
+        assert_eq!(snapshot["preferences"]["hasPassword"], true);
+        assert!(!snapshot.to_string().contains("local-only"));
         fs::remove_dir_all(dir)
     }
 }

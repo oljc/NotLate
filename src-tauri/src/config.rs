@@ -67,11 +67,13 @@ pub(crate) struct ShiftTriggers {
     pub(crate) departure: Triggers,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Preferences {
     pub(crate) address: String,
     pub(crate) account: String,
+    #[serde(default)]
+    pub(crate) password: String,
     pub(crate) autostart: bool,
     pub(crate) notifications: bool,
 }
@@ -81,10 +83,34 @@ impl Default for Preferences {
         Self {
             address: ADDRESS.into(),
             account: String::new(),
+            password: String::new(),
             autostart: false,
             notifications: true,
         }
     }
+}
+
+impl std::fmt::Debug for Preferences {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Preferences")
+            .field("address", &self.address)
+            .field("account", &self.account)
+            .field("password", &"[redacted]")
+            .field("autostart", &self.autostart)
+            .field("notifications", &self.notifications)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PreferenceUpdate {
+    pub(crate) address: String,
+    pub(crate) account: String,
+    #[serde(default)]
+    pub(crate) password: Option<String>,
+    pub(crate) autostart: bool,
+    pub(crate) notifications: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -117,7 +143,23 @@ impl Preferences {
         if !self.account.is_empty() && self.account.chars().any(char::is_whitespace) {
             return Err("账号不能包含空格");
         }
+        if self.password.chars().any(|ch| ch == '\n' || ch == '\r') {
+            return Err("密码不能包含换行");
+        }
         Ok(())
+    }
+}
+
+impl PreferenceUpdate {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        Preferences {
+            address: self.address.clone(),
+            account: self.account.clone(),
+            password: self.password.clone().unwrap_or_default(),
+            autostart: self.autostart,
+            notifications: self.notifications,
+        }
+        .validate()
     }
 }
 
@@ -225,6 +267,19 @@ mod tests {
         assert_eq!(plan.times.arrival, TimeRule::Fixed { start: None });
         assert!(plan.validate().is_ok());
         assert!(Preferences::default().validate().is_ok());
+        let loaded: Preferences = serde_json::from_value(serde_json::json!({
+            "address": "http://neis.ffcs.cn/",
+            "account": "",
+            "autostart": false,
+            "notifications": true
+        }))
+        .unwrap();
+        assert!(loaded.password.is_empty());
+        let stored = Preferences {
+            password: "secret".into(),
+            ..Preferences::default()
+        };
+        assert!(!format!("{stored:?}").contains("secret"));
     }
 
     #[test]

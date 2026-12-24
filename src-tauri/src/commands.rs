@@ -1,6 +1,7 @@
 use crate::{
-    config::{Plan, Preferences},
+    config::{Plan, PreferenceUpdate},
     desktop::{self, Action, TrayStatus},
+    enterprise::{self, Outcome, Shift},
     state::{AppSnapshot, AppState, Page, Snapshot, Theme},
 };
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,71 @@ pub(crate) enum AppError {
     Storage,
     System,
     Validation,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ServiceOutcome {
+    verified: bool,
+    submitted: bool,
+    webview_created: bool,
+    code: &'static str,
+    message: String,
+    page: Option<&'static str>,
+}
+
+impl From<Outcome> for ServiceOutcome {
+    fn from(outcome: Outcome) -> Self {
+        Self {
+            verified: outcome.verified,
+            submitted: outcome.submitted,
+            webview_created: outcome.webview_created,
+            code: outcome.code,
+            message: outcome.message,
+            page: outcome.page,
+        }
+    }
+}
+
+fn unavailable(message: &'static str) -> Outcome {
+    Outcome {
+        verified: false,
+        submitted: false,
+        webview_created: false,
+        code: "PAGE_UNAVAILABLE",
+        message: message.into(),
+        page: None,
+    }
+}
+
+async fn login_service(app: &AppHandle) -> Result<ServiceOutcome, AppError> {
+    let state = app.state::<AppState>();
+    let (address, account, password) = state.service_login().map_err(|_| AppError::System)?;
+    let outcome = if account.is_empty() || password.is_empty() {
+        enterprise::inspect(app, &address)
+            .await
+            .unwrap_or_else(unavailable)
+    } else {
+        enterprise::login(app, &address, &account, &password)
+            .await
+            .unwrap_or_else(unavailable)
+    };
+    Ok(record_outcome(&state, outcome))
+}
+
+fn record_outcome(state: &AppState, outcome: Outcome) -> ServiceOutcome {
+    state.set_session_verified(outcome.verified);
+    state.log(
+        "INFO",
+        &format!(
+            "认证结果 verified={} submitted={} page={}",
+            outcome.verified,
+            outcome.submitted,
+            outcome.page.unwrap_or("none")
+        ),
+    );
+    state.log("INFO", &outcome.message);
+    outcome.into()
 }
 
 #[tauri::command]
@@ -61,7 +127,7 @@ pub(crate) async fn save_plan(app: AppHandle, plan: Plan) -> Result<AppSnapshot,
 #[tauri::command]
 pub(crate) async fn save_preferences(
     app: AppHandle,
-    preferences: Preferences,
+    preferences: PreferenceUpdate,
 ) -> Result<AppSnapshot, AppError> {
     async_runtime::spawn_blocking(move || {
         let snapshot = app
@@ -111,6 +177,57 @@ pub(crate) async fn reset_settings(app: AppHandle) -> Result<AppSnapshot, AppErr
     })
     .await
     .map_err(|_| AppError::System)?
+}
+
+#[tauri::command]
+pub(crate) async fn verify_login(app: AppHandle) -> Result<ServiceOutcome, AppError> {
+    login_service(&app).await
+}
+
+#[tauri::command]
+pub(crate) async fn refresh_attendance(app: AppHandle) -> Result<ServiceOutcome, AppError> {
+    let state = app.state::<AppState>();
+    let (address, account, password) = state.service_login().map_err(|_| AppError::System)?;
+    let outcome = if account.is_empty() || password.is_empty() {
+        enterprise::inspect(&app, &address)
+            .await
+            .unwrap_or_else(unavailable)
+    } else {
+        enterprise::refresh(&app, &address, &account, &password)
+            .await
+            .unwrap_or_else(unavailable)
+    };
+    Ok(record_outcome(&state, outcome))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AttendanceShift {
+    Arrival,
+    Departure,
+}
+
+#[tauri::command]
+pub(crate) async fn attempt_attendance(
+    app: AppHandle,
+    shift: AttendanceShift,
+) -> Result<ServiceOutcome, AppError> {
+    let shift = match shift {
+        AttendanceShift::Arrival => Shift::Arrival,
+        AttendanceShift::Departure => Shift::Departure,
+    };
+    let state = app.state::<AppState>();
+    let (address, account, password) = state.service_login().map_err(|_| AppError::System)?;
+    let outcome = if account.is_empty() || password.is_empty() {
+        enterprise::inspect(&app, &address)
+            .await
+            .unwrap_or_else(unavailable)
+    } else {
+        enterprise::attempt(&app, &address, &account, &password, shift)
+            .await
+            .unwrap_or_else(unavailable)
+    };
+    Ok(record_outcome(&state, outcome))
 }
 
 #[tauri::command]

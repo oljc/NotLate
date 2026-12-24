@@ -228,6 +228,7 @@ function parsePreferences(value: unknown): Preferences {
     typeof value.account !== 'string' ||
     !('hasPassword' in value) ||
     typeof value.hasPassword !== 'boolean' ||
+    'password' in value ||
     !('verified' in value) ||
     typeof value.verified !== 'boolean' ||
     !('autostart' in value) ||
@@ -334,13 +335,90 @@ export function savePlan(plan: Plan): Promise<AppSnapshot> {
   }).then(parseAppSnapshot)
 }
 
-export function savePreferences(preferences: Preferences): Promise<AppSnapshot> {
+export type ServicePage = 'casLogin' | 'portal' | 'unknown'
+export type ServiceCode =
+  | 'PAGE_OBSERVED'
+  | 'PAGE_UNAVAILABLE'
+  | 'TRANSPORT_UNCONFIRMED'
+  | 'AUTH_OK'
+  | 'AUTH_FAILED'
+  | 'AUTH_NEEDS_MANUAL'
+
+export interface ServiceOutcome {
+  verified: boolean
+  submitted: boolean
+  webviewCreated: boolean
+  code: ServiceCode
+  message: string
+  page: ServicePage | null
+}
+
+function isServiceCode(value: unknown): value is ServiceCode {
+  return (
+    value === 'PAGE_OBSERVED' ||
+    value === 'PAGE_UNAVAILABLE' ||
+    value === 'TRANSPORT_UNCONFIRMED' ||
+    value === 'AUTH_OK' ||
+    value === 'AUTH_FAILED' ||
+    value === 'AUTH_NEEDS_MANUAL'
+  )
+}
+
+function isServicePage(value: unknown): value is ServicePage | null {
+  return value === null || value === 'casLogin' || value === 'portal' || value === 'unknown'
+}
+
+function parseOutcome(input: unknown): ServiceOutcome {
+  if (
+    typeof input !== 'object' ||
+    input === null ||
+    !('verified' in input) ||
+    typeof input.verified !== 'boolean' ||
+    !('submitted' in input) ||
+    input.submitted !== false ||
+    !('webviewCreated' in input) ||
+    typeof input.webviewCreated !== 'boolean' ||
+    !('code' in input) ||
+    !isServiceCode(input.code) ||
+    !('message' in input) ||
+    typeof input.message !== 'string' ||
+    input.message.length === 0 ||
+    input.message.length > 160 ||
+    !('page' in input) ||
+    !isServicePage(input.page)
+  ) {
+    throw new Error('无效的企业服务结果')
+  }
+  return {
+    verified: input.verified,
+    submitted: false,
+    webviewCreated: input.webviewCreated,
+    code: input.code,
+    message: input.message,
+    page: input.page,
+  }
+}
+
+export function verifyLogin(): Promise<ServiceOutcome> {
+  return invoke<unknown>('verify_login').then(parseOutcome)
+}
+
+export function refreshAttendance(): Promise<ServiceOutcome> {
+  return invoke<unknown>('refresh_attendance').then(parseOutcome)
+}
+
+export function attemptAttendance(shift: 'arrival' | 'departure'): Promise<ServiceOutcome> {
+  return invoke<unknown>('attempt_attendance', { shift }).then(parseOutcome)
+}
+
+export function savePreferences(preferences: Preferences, password?: string): Promise<AppSnapshot> {
   return invoke<unknown>('save_preferences', {
     preferences: {
       address: preferences.address,
       account: preferences.account,
       autostart: preferences.autostart,
       notifications: preferences.notifications,
+      ...(password === undefined ? {} : { password }),
     },
   }).then(parseAppSnapshot)
 }

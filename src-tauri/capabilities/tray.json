@@ -4,6 +4,8 @@
   "webviews": ["tray"],
   "permissions": [
     "allow-desktop-snapshot",
+    "allow-refresh-attendance",
+    "allow-attempt-attendance",
     "allow-hide-panel",
     "allow-open-page",
     "allow-quit-app",

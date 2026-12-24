@@ -8,6 +8,7 @@
     "allow-set-theme",
     "allow-save-plan",
     "allow-save-preferences",
+    "allow-verify-login",
     "allow-clear-records",
     "allow-reset-settings",
     "allow-open-destination",

@@ -1,6 +1,6 @@
 # NotLate
 
-面向 macOS 和 Windows 的轻量托盘式考勤助手。当前已接入本地计划、官方节假日、记录、日志、开机启动、系统通知和外观持久化。**尚未接入企业服务，不接收真实密码、不查询或提交考勤。** 后续仅用于真实到离岗且企业明确授权的操作，安全传输和验证条件确认前不启用自动执行。
+面向 macOS 和 Windows 的轻量托盘式考勤助手。当前已接入本地计划、官方节假日、记录、日志、开机启动、系统通知、外观持久化，以及网站地址、账号和密码的本地保存。验证登录、状态刷新会创建隔离的企业 WebView，按已观察的 CAS 页面流程认证，登录后只读查看门户考勤信息，然后释放会话。**本轮已在内网完成真实登录并进入 `/oshome`，未提交考勤。** 本地 OCR 可离线识别登录页图像；验证码准确率仍需继续观察。密码作为普通本地配置写入应用目录，不回传到界面快照或日志。HTTP 传输风险仍然存在，自动执行保持关闭。
 
 ## 本地开发
 
@@ -51,6 +51,6 @@ macOS 打开未公证应用时，需在系统设置的隐私与安全性中确�
 ## 工程边界
 
 - `src/`：单入口按窗口标识渲染托盘或功能窗口。`features/{tray,schedule,records,settings}` 承载界面。`components.json` 配置 shadcn/ui，组件源码在 `src/components/ui/`。语义颜色和降级样式在 `src/styles/globals.css`，共享动效在 `src/lib/motion.ts`。
-- `src-tauri/src/`：`desktop.rs` 管理原生窗口，`state.rs` 管理业务状态和持久化，`config.rs`、`calendar.rs`、`records.rs`、`scheduler.rs`、`attendance.rs`、`system.rs`、`storage.rs` 与 `log.rs` 分别处理计划校验、官方日历、记录保留、下次计划计算、执行门禁、开机启动与通知、原子写入和脱敏日志，`commands.rs` 提供窄接口。新增 IPC 时同步检查 `build.rs` 的命令清单、`capabilities/` 的本地 WebView 授权、`src/lib/ipc.ts` 的边界校验和两端测试。
+- `src-tauri/src/`：`desktop.rs` 管理原生窗口，`state.rs` 管理业务状态和持久化，`config.rs`、`calendar.rs`、`records.rs`、`scheduler.rs`、`attendance.rs`、`enterprise.rs`、`ocr.rs`、`system.rs`、`storage.rs` 与 `log.rs` 分别处理计划校验、官方日历、记录保留、下次计划计算、执行门禁、企业公开页检查、本地 OCR、开机启动与通知、原子写入和脱敏日志，`commands.rs` 提供窄接口。新增 IPC 时同步检查 `build.rs` 的命令清单、`capabilities/` 的本地 WebView 授权、`src/lib/ipc.ts` 的边界校验和两端测试。
 - 未开放通用文件、Shell、外部导航或远程 IPC 权限。托盘定位和单实例插件仅在 Rust 中使用。不要通过命令行传递凭据或其他敏感数据。
 - 平台目标是 macOS 13+ 和 Windows 10 22H2+（优先 Windows 11）。旧系统 WebView 的 CSS 支持、跨屏缩放与窗口材质需分别实测。Windows 10 常规支持已结束。macOS 原生透明窗口使用 Tauri 的私有 API 选项，不面向 Mac App Store。开发构建不等同于已签名、公证或验收的发行包。
