@@ -1,0 +1,51 @@
+{
+  "name": "notlate",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.30.1",
+  "engines": {
+    "node": "26.15.1"
+  },
+  "scripts": {
+    "dev": "tauri dev -- --locked",
+    "dev:web": "vite",
+    "build": "tauri build --no-bundle -- --locked",
+    "build:web": "pnpm typecheck && vite build",
+    "lint": "biome lint --error-on-warnings .",
+    "format": "biome format --write . && cargo fmt --manifest-path src-tauri/Cargo.toml --all",
+    "format:check": "biome format . && cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check",
+    "typecheck": "tsc --noEmit",
+    "check": "biome check --error-on-warnings . && pnpm typecheck && pnpm check:rust",
+    "check:rust": "cd src-tauri && cargo fmt --all -- --check && cargo check --locked && cargo clippy --locked --all-targets -- -D warnings",
+    "test": "vitest run && cargo test --manifest-path src-tauri/Cargo.toml --locked",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.95.0",
+    "motion": "^15.0.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwind-merge": "^3.7.3"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@tailwindcss/vite": "4.3.5",
+    "@tauri-apps/cli": "2.13.1",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "jsdom": "^31.3.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.1.2",
+    "vite": "8.4.5",
+    "vitest": "5.1.2"
+  }
+}

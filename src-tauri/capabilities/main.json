@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "仅本地功能窗口可读取桌面快照并保存外观偏好。",
+  "webviews": ["main"],
+  "permissions": ["allow-desktop-snapshot", "allow-set-theme"]
+}

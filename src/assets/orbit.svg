@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>NotLate</title>
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2=".55" y2="1">
+      <stop stop-color="#629cff"/>
+      <stop offset=".65" stop-color="#165dff"/>
+      <stop offset="1" stop-color="#1249da"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="27" fill="url(#blue)"/>
+  <g fill="none" stroke="white" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M72 29a36 36 0 1 0 27 26"/>
+    <path d="M46 63l14 14 36-38"/>
+  </g>
+</svg>
