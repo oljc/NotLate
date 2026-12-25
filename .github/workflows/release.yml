@@ -80,6 +80,12 @@ jobs:
           targets: ${{ matrix.rust_target }}
           components: rustfmt, clippy
 
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.rust_target }}
+
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 

@@ -65,44 +65,6 @@ append_install_notes() {
 EOF
 }
 
-commit_subject() {
-  local subject="$1"
-  subject="${subject#feat: }"
-  subject="${subject#feat(*): }"
-  subject="${subject#fix: }"
-  subject="${subject#fix(*): }"
-  subject="${subject#perf: }"
-  subject="${subject#perf(*): }"
-  subject="${subject#style: }"
-  subject="${subject#style(*): }"
-  subject="${subject#refactor: }"
-  subject="${subject#refactor(*): }"
-  subject="${subject#docs: }"
-  subject="${subject#docs(*): }"
-  subject="${subject#test: }"
-  subject="${subject#test(*): }"
-  subject="${subject#build: }"
-  subject="${subject#build(*): }"
-  subject="${subject#ci: }"
-  subject="${subject#ci(*): }"
-  subject="${subject#chore: }"
-  subject="${subject#chore(*): }"
-  printf '%s' "$subject"
-}
-
-classify_commit() {
-  local subject="$1"
-  if [[ "$subject" == feat:* || "$subject" == feat\(* ]]; then
-    printf 'features'
-  elif [[ "$subject" == fix:* || "$subject" == fix\(* ]]; then
-    printf 'fixes'
-  elif [[ "$subject" == perf:* || "$subject" == perf\(* || "$subject" == style:* || "$subject" == style\(* ]]; then
-    printf 'improvements'
-  else
-    printf 'engineering'
-  fi
-}
-
 append_section() {
   local title="$1"
   local items="$2"
@@ -148,29 +110,58 @@ EOF
       git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
     fi
 
+    changed_files="$(git diff --name-only "${previous_tag}..${tag}")"
     features=""
     improvements=""
-    fixes=""
     engineering=""
 
-    while IFS= read -r subject; do
-      [[ -z "$subject" ]] && continue
-      bullet="- $(commit_subject "$subject")"
-      case "$(classify_commit "$subject")" in
-        features) features+="${bullet}"$'\n' ;;
-        improvements) improvements+="${bullet}"$'\n' ;;
-        fixes) fixes+="${bullet}"$'\n' ;;
-        *) engineering+="${bullet}"$'\n' ;;
-      esac
-    done < <(git log --no-merges --pretty=format:'%s' "${previous_tag}..${tag}")
+    has_path() {
+      printf '%s\n' "$changed_files" | grep -Eq "$1"
+    }
+
+    if has_path '^(src/features/tray/|src-tauri/src/desktop\.rs)'; then
+      features+="- 更新系统托盘面板与窗口交互。"
+      features+=$'\n'
+    fi
+    if has_path '^(src/features/schedule/|src-tauri/src/(attendance|calendar|config|scheduler)\.rs)'; then
+      features+="- 更新考勤计划、日历规则或任务调度。"
+      features+=$'\n'
+    fi
+    if has_path '^(src/features/records/|src-tauri/src/records\.rs)'; then
+      features+="- 更新执行记录的展示或保留规则。"
+      features+=$'\n'
+    fi
+    if has_path '^(src/features/settings/|src-tauri/src/(state|storage|system|paths)\.rs)'; then
+      features+="- 更新应用设置、本地配置或系统集成。"
+      features+=$'\n'
+    fi
+    if has_path '^src-tauri/src/(enterprise|ocr)\.rs'; then
+      features+="- 更新企业登录、考勤核验或本地验证码识别。"
+      features+=$'\n'
+    fi
+    if has_path '^(src/components/|src/styles/|src/hooks/|src/lib/motion\.ts)'; then
+      improvements+="- 更新界面组件、样式或交互细节。"
+      improvements+=$'\n'
+    fi
+    if has_path '\.(test|spec)\.(ts|tsx)$|^src-tauri/tests/'; then
+      engineering+="- 更新自动化测试。"
+      engineering+=$'\n'
+    fi
+    if has_path '^(\.github/|README\.md|package\.json|pnpm-lock\.yaml|src-tauri/Cargo\.(toml|lock)|rust-toolchain\.toml|\.node-version)'; then
+      engineering+="- 更新发布流程、文档或工程配置。"
+      engineering+=$'\n'
+    fi
 
     printf '## 更新说明\n\n'
-    printf 'NotLate %s 相对 %s 的变更如下。\n' "$tag" "$previous_tag"
+    printf 'NotLate %s 相对 %s 的实际变更如下。\n' "$tag" "$previous_tag"
 
     append_section "功能新增" "$features"
     append_section "体验优化" "$improvements"
-    append_section "问题修复" "$fixes"
     append_section "工程改进" "$engineering"
+
+    if [[ -z "${features}${improvements}${engineering}" ]]; then
+      printf '\n本次版本包含内部调整，完整差异见下方变更记录。\n'
+    fi
 
     printf '\n'
     append_install_notes
