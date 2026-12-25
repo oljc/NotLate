@@ -72,7 +72,7 @@ export function usePreview(now: number) {
       return { status: job === 'verify' ? 'verifying' : 'running' } as const
     }
     const done = result === 'completed' || result === 'success'
-    return { status: result, time: done ? times[name] : undefined }
+    return { status: result, time: done || result === 'pending' ? times[name] : undefined }
   }
 
   function advance() {

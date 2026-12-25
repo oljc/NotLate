@@ -1,14 +1,18 @@
 import { expect, it } from 'vitest'
-import { dayType, isDate, monthGrid, moveMonth, navigationDate } from './dates'
-import { defaultPlan, SHIFTS } from './model'
-import { parseTime, setPart, validateTime } from './time'
+import { dayType, isDate, monthGrid, moveMonth, navigationDate, planSummary } from './dates'
+import { defaultPlan, defaultRules, SHIFTS } from './model'
+import { parseTime, rangeFromFixed, setPart, validateTime } from './time'
 
-it('默认计划不开启自动考勤，不预设时刻或节假日', () => {
+it('默认计划不开启自动考勤，并填入已确认的默认时刻', () => {
   expect(defaultPlan.enabled).toBe(false)
   expect(defaultPlan.calendar).toEqual({})
   expect(defaultPlan.overrides).toEqual({})
+  expect(defaultPlan.times.arrival).toEqual({ mode: 'fixed', start: defaultRules.arrivalDefault })
+  expect(defaultPlan.times.departure).toEqual({
+    mode: 'fixed',
+    start: defaultRules.departureDefault,
+  })
   for (const shift of SHIFTS) {
-    expect(defaultPlan.times[shift]).toEqual({ mode: 'fixed', start: null })
     expect(defaultPlan.triggers[shift]).toEqual({
       enabled: true,
       timer: true,
@@ -51,17 +55,23 @@ it('弹性区间的两个端点都须合法，且不允许倒序、相等或跨�
     expect(validateTime('arrival', rule)).toHaveProperty('error')
   }
   expect(validateTime('departure', range('21:00', '00:30'))).toHaveProperty('error')
+  expect(rangeFromFixed('arrival', '08:25')).toEqual({
+    mode: 'range',
+    start: '08:25',
+    end: '08:29',
+  })
 })
 
-it('固定六周、周一起始，校验真实公历日期并正确跨年', () => {
+it('按当月实际周数生成日历，周一起始，并正确跨年', () => {
   expect(isDate('2024-02-29')).toBe(true)
   expect(isDate('2023-02-29')).toBe(false)
   expect(isDate('2024-13-01')).toBe(false)
   expect(isDate('2024-2-1')).toBe(false)
-  const days = monthGrid('2024-02')
-  expect(days).toHaveLength(42)
-  expect(days[0]).toBe('2024-01-29')
-  expect(days.at(-1)).toBe('2024-03-10')
+  expect(monthGrid('2021-02')).toHaveLength(28)
+  expect(monthGrid('2024-02')).toHaveLength(35)
+  expect(monthGrid('2026-08')).toHaveLength(42)
+  expect(monthGrid('2024-02')[0]).toBe('2024-01-29')
+  expect(monthGrid('2024-02').at(-1)).toBe('2024-03-03')
   expect(moveMonth('2024-12', 1)).toBe('2025-01')
   expect(moveMonth('2024-01', -1)).toBe('2023-12')
   expect(navigationDate('2024-02-29', 'PageDown', true)).toBe('2025-02-28')
@@ -71,9 +81,32 @@ it('固定六周、周一起始，校验真实公历日期并正确跨年', () =
 })
 
 it('节假日和调休优先于星期基线', () => {
-  const calendar = { '2024-02-01': 'holiday', '2024-02-03': 'makeup' } as const
+  const calendar = {
+    '2024-02-01': { mark: 'holiday' as const, name: '春节' },
+    '2024-02-03': { mark: 'makeup' as const, name: '' },
+  }
   expect(dayType('2024-02-01', calendar)).toBe('holiday')
   expect(dayType('2024-02-02', calendar)).toBe('work')
   expect(dayType('2024-02-03', calendar)).toBe('makeup')
   expect(dayType('2024-02-04', calendar)).toBe('rest')
+})
+
+it('工作日展示实际生效计划，休息日不展示无效时间', () => {
+  const plan = {
+    ...defaultPlan,
+    calendar: { '2026-01-01': { mark: 'holiday' as const, name: '元旦' } },
+    overrides: {
+      '2026-01-18': {
+        kind: 'custom' as const,
+        times: {
+          arrival: { mode: 'fixed' as const, start: '08:15' },
+          departure: { mode: 'fixed' as const, start: '17:45' },
+        },
+      },
+    },
+  }
+  expect(planSummary('2026-01-05', plan)).toEqual({ primary: '08:25–17:31', secondary: '' })
+  expect(planSummary('2026-01-01', plan)).toEqual({ primary: '元旦', secondary: '' })
+  expect(planSummary('2026-01-03', plan)).toEqual({ primary: '', secondary: '' })
+  expect(planSummary('2026-01-18', plan)).toEqual({ primary: '08:15–17:45', secondary: '' })
 })

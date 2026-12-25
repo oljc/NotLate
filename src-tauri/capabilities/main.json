@@ -13,6 +13,11 @@
     "allow-reset-settings",
     "allow-open-destination",
     "allow-close-main",
+    "allow-reveal-password",
+    "allow-data-location",
+    "allow-open-data-dir",
+    "allow-choose-data-dir",
+    "allow-reset-data-dir",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging"

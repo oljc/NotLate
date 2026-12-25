@@ -10,7 +10,7 @@ const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const KEEP: usize = 5;
 
 pub(crate) struct Logger {
-    dir: PathBuf,
+    dir: Mutex<PathBuf>,
     file: Mutex<Option<fs::File>>,
 }
 
@@ -18,9 +18,26 @@ impl Logger {
     pub(crate) fn open(dir: &Path) -> Self {
         let _ = fs::create_dir_all(dir);
         Self {
-            dir: dir.to_path_buf(),
+            dir: Mutex::new(dir.to_path_buf()),
             file: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn relocate(&self, dir: &Path) {
+        let _ = fs::create_dir_all(dir);
+        if let Ok(mut file) = self.file.lock() {
+            *file = None;
+        }
+        if let Ok(mut current) = self.dir.lock() {
+            *current = dir.to_path_buf();
+        }
+    }
+
+    pub(crate) fn log_dir(&self) -> PathBuf {
+        self.dir
+            .lock()
+            .map(|dir| dir.clone())
+            .unwrap_or_else(|_| PathBuf::new())
     }
 
     pub(crate) fn write(&self, level: &str, message: &str) {
@@ -49,11 +66,18 @@ impl Logger {
         file.flush()
     }
 
+    fn dir(&self) -> io::Result<PathBuf> {
+        self.dir
+            .lock()
+            .map(|dir| dir.clone())
+            .map_err(|_| io::Error::other("log unavailable"))
+    }
+
     fn open_current(&self) -> io::Result<fs::File> {
         OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.dir.join("notlate.log"))
+            .open(self.dir()?.join("notlate.log"))
     }
 
     fn rotate(&self) -> io::Result<()> {
@@ -62,14 +86,15 @@ impl Logger {
             .lock()
             .map_err(|_| io::Error::other("log unavailable"))?;
         *guard = None;
-        let oldest = self.dir.join(format!("notlate.{KEEP}.log"));
+        let dir = self.dir()?;
+        let oldest = dir.join(format!("notlate.{KEEP}.log"));
         let _ = fs::remove_file(oldest);
         for index in (1..KEEP).rev() {
-            let from = self.dir.join(format!("notlate.{index}.log"));
-            let to = self.dir.join(format!("notlate.{}.log", index + 1));
+            let from = dir.join(format!("notlate.{index}.log"));
+            let to = dir.join(format!("notlate.{}.log", index + 1));
             let _ = fs::rename(from, to);
         }
-        let _ = fs::rename(self.dir.join("notlate.log"), self.dir.join("notlate.1.log"));
+        let _ = fs::rename(dir.join("notlate.log"), dir.join("notlate.1.log"));
         *guard = Some(self.open_current()?);
         Ok(())
     }

@@ -33,6 +33,9 @@ pub(crate) struct Outcome {
     pub(crate) code: &'static str,
     pub(crate) message: String,
     pub(crate) page: Option<&'static str>,
+    pub(crate) arrival: Option<String>,
+    pub(crate) departure: Option<String>,
+    pub(crate) credential_invalid: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -46,6 +49,9 @@ struct PageProbe {
     device_verify: bool,
     login_error: String,
     attendance_hint: String,
+    arrival: Option<String>,
+    departure: Option<String>,
+    early_leave: bool,
 }
 
 struct SessionGuard<'a> {
@@ -90,85 +96,41 @@ pub(crate) fn classify(
     }
 }
 
-pub(crate) async fn inspect(app: &AppHandle, address: &str) -> Result<Outcome, &'static str> {
-    let start = Url::parse(address).map_err(|_| "网站地址无效")?;
-    if !navigation_allowed(&start) {
-        return Err("网站地址无效");
-    }
-    if BUSY
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err("企业页面正在检查");
-    }
-    let _guard = SessionGuard { app };
-    close(app);
-
-    let (tx, rx) = mpsc::channel();
-    let window = WebviewWindowBuilder::new(app, ENTERPRISE, WebviewUrl::External(start))
-        .title("NotLate 企业页面")
-        .visible(false)
-        .focused(false)
-        .skip_taskbar(true)
-        .incognito(true)
-        .on_navigation(navigation_allowed)
-        .on_new_window(|_, _| NewWindowResponse::Deny)
-        .on_page_load(move |_window, payload| {
-            if payload.event() == PageLoadEvent::Finished {
-                let _ = tx.send(payload.url().clone());
-            }
-        })
-        .build()
-        .map_err(|_| "无法创建企业页面")?;
-
-    wait_for_login_or_timeout(&window, rx).await?;
-    let mut probe = probe(&window).unwrap_or_default();
-    if classify(
-        &probe.path,
-        &probe.title,
-        probe.login_form,
-        probe.captcha,
-        probe.portal,
-    ) == "casLogin"
-    {
-        probe = wait_for_captcha(&window).await.unwrap_or(probe);
-        if !probe.captcha_src.starts_with("data:image/png;base64,")
-            && let Ok(src) = fetch_captcha_src(&window)
-        {
-            probe.captcha_src = src;
-        }
-        if probe.captcha_src.starts_with("data:image/png;base64,") {
-            recognize_captcha(app, &probe.captcha_src).await;
-        }
-    }
-
-    let page = classify(
-        &probe.path,
-        &probe.title,
-        probe.login_form,
-        probe.captcha,
-        probe.portal,
-    );
-    let message = match page {
-        "casLogin" => "已加载企业登录页，未提交凭据".into(),
-        "portal" => "已加载企业门户，尚未进入已验证的考勤页".into(),
-        _ => "已加载企业页面，页面类型尚未确认".into(),
-    };
-    Ok(Outcome {
-        verified: false,
-        submitted: false,
-        webview_created: true,
-        code: "PAGE_OBSERVED",
-        message,
-        page: Some(page),
-    })
-}
-
 pub(crate) async fn login(
     app: &AppHandle,
     address: &str,
     account: &str,
     password: &str,
+) -> Result<Outcome, &'static str> {
+    run_task(app, address, account, password, true, None).await
+}
+
+pub(crate) async fn refresh(
+    app: &AppHandle,
+    address: &str,
+    account: &str,
+    password: &str,
+) -> Result<Outcome, &'static str> {
+    run_task(app, address, account, password, false, None).await
+}
+
+pub(crate) async fn attempt(
+    app: &AppHandle,
+    address: &str,
+    account: &str,
+    password: &str,
+    shift: Shift,
+) -> Result<Outcome, &'static str> {
+    run_task(app, address, account, password, false, Some(shift)).await
+}
+
+async fn run_task(
+    app: &AppHandle,
+    address: &str,
+    account: &str,
+    password: &str,
+    interactive: bool,
+    punch: Option<Shift>,
 ) -> Result<Outcome, &'static str> {
     if account.is_empty() || password.is_empty() {
         return Err("尚未配置账号或密码");
@@ -189,9 +151,9 @@ pub(crate) async fn login(
     let (tx, rx) = mpsc::channel();
     let window = WebviewWindowBuilder::new(app, ENTERPRISE, WebviewUrl::External(start))
         .title("NotLate 企业登录")
-        .visible(true)
-        .focused(true)
-        .skip_taskbar(false)
+        .visible(interactive)
+        .focused(interactive)
+        .skip_taskbar(!interactive)
         .incognito(true)
         .inner_size(1100.0, 760.0)
         .on_navigation(navigation_allowed)
@@ -239,47 +201,32 @@ pub(crate) async fn login(
     fill_and_submit(&window, account, password, &recognized.text)?;
 
     let settled = wait_for_auth_result(&window).await?;
-    if settled.device_verify {
+    let finished = if settled.device_verify {
         let _ = window.show();
         let _ = window.set_focus();
         let after = wait_for_manual_verify(&window).await?;
         let finished = finish_login(&after);
         if finished.verified {
             let observed = wait_for_attendance(&window).await.unwrap_or(after);
-            return Ok(finish_login(&observed));
+            finish_login(&observed)
+        } else {
+            finished
         }
-        return Ok(finished);
-    }
-    let finished = finish_login(&settled);
-    if finished.verified {
-        let observed = wait_for_attendance(&window).await.unwrap_or(settled);
-        return Ok(finish_login(&observed));
+    } else {
+        let finished = finish_login(&settled);
+        if finished.verified {
+            let observed = wait_for_attendance(&window).await.unwrap_or(settled);
+            finish_login(&observed)
+        } else {
+            finished
+        }
+    };
+    if let Some(shift) = punch
+        && finished.verified
+    {
+        return punch_shift(&window, shift, finished).await;
     }
     Ok(finished)
-}
-
-pub(crate) async fn refresh(
-    app: &AppHandle,
-    address: &str,
-    account: &str,
-    password: &str,
-) -> Result<Outcome, &'static str> {
-    login(app, address, account, password).await
-}
-
-pub(crate) async fn attempt(
-    app: &AppHandle,
-    address: &str,
-    account: &str,
-    password: &str,
-    _shift: Shift,
-) -> Result<Outcome, &'static str> {
-    let mut outcome = login(app, address, account, password).await?;
-    outcome.submitted = false;
-    if outcome.verified {
-        outcome.message = "已登录并完成只读检查，未提交考勤".into();
-    }
-    Ok(outcome)
 }
 
 fn observe_outcome(probe: &PageProbe, verified: bool, fallback: &str) -> Outcome {
@@ -292,12 +239,12 @@ fn observe_outcome(probe: &PageProbe, verified: bool, fallback: &str) -> Outcome
     );
     let mut message = fallback.to_string();
     if verified {
-        message = if probe.attendance_hint.is_empty() {
-            format!("已登录 {}，当日考勤信息尚未识别", probe.path)
-        } else {
-            format!("已登录 {}，{}", probe.path, probe.attendance_hint)
+        message = match (&probe.arrival, &probe.departure) {
+            (Some(arrival), Some(departure)) => format!("上班 {arrival}，下班 {departure}"),
+            (Some(arrival), None) => format!("上班 {arrival}，下班未完成"),
+            (None, Some(departure)) => format!("上班未完成，下班 {departure}"),
+            (None, None) => "已登录，当日考勤尚未完成".into(),
         };
-        message = message.chars().take(160).collect();
     }
     Outcome {
         verified,
@@ -306,10 +253,14 @@ fn observe_outcome(probe: &PageProbe, verified: bool, fallback: &str) -> Outcome
         code: if verified { "AUTH_OK" } else { "PAGE_OBSERVED" },
         message,
         page: Some(page),
+        arrival: probe.arrival.clone(),
+        departure: probe.departure.clone(),
+        credential_invalid: false,
     }
 }
 
 fn failed_outcome(webview_created: bool, message: &str) -> Outcome {
+    let credential_invalid = message.contains("账号校验失败") || message.contains("账号不可用");
     Outcome {
         verified: false,
         submitted: false,
@@ -317,6 +268,9 @@ fn failed_outcome(webview_created: bool, message: &str) -> Outcome {
         code: "AUTH_FAILED",
         message: message.into(),
         page: Some("casLogin"),
+        arrival: None,
+        departure: None,
+        credential_invalid,
     }
 }
 
@@ -343,6 +297,9 @@ fn finish_login(probe: &PageProbe) -> Outcome {
             code: "AUTH_NEEDS_MANUAL",
             message: "需要完成本人设备验证后才能确认登录".into(),
             page: Some("casLogin"),
+            arrival: None,
+            departure: None,
+            credential_invalid: false,
         };
     }
     let page = classify(
@@ -394,6 +351,100 @@ fn fill_and_submit(
         Ok(())
     } else {
         Err("登录页结构已变化，未提交")
+    }
+}
+
+async fn punch_shift(
+    window: &WebviewWindow,
+    shift: Shift,
+    before: Outcome,
+) -> Result<Outcome, &'static str> {
+    let already = match shift {
+        Shift::Arrival => before.arrival.clone(),
+        Shift::Departure => before.departure.clone(),
+    };
+    if already.is_some() {
+        let mut outcome = before;
+        outcome.message = match shift {
+            Shift::Arrival => "上班已完成，未重复提交".into(),
+            Shift::Departure => "下班已完成，未重复提交".into(),
+        };
+        return Ok(outcome);
+    }
+    let probe = probe(window)?;
+    if probe.early_leave {
+        let mut outcome = before;
+        outcome.code = "ATTENDANCE_BLOCKED";
+        outcome.message = "企业平台提示提前离岗，未自动处理".into();
+        return Ok(outcome);
+    }
+    click_shift(window, shift)?;
+    let observed = wait_for_punch(window, shift).await?;
+    let mut outcome = finish_login(&observed);
+    let done = match shift {
+        Shift::Arrival => outcome.arrival.is_some(),
+        Shift::Departure => outcome.departure.is_some(),
+    };
+    if done {
+        outcome.submitted = true;
+        outcome.code = "ATTENDANCE_OK";
+        outcome.message = match shift {
+            Shift::Arrival => format!("上班已完成 {}", outcome.arrival.clone().unwrap_or_default()),
+            Shift::Departure => {
+                format!(
+                    "下班已完成 {}",
+                    outcome.departure.clone().unwrap_or_default()
+                )
+            }
+        };
+    } else {
+        outcome.code = "ATTENDANCE_UNKNOWN";
+        outcome.message = "已提交考勤，结果尚未确认".into();
+    }
+    Ok(outcome)
+}
+
+fn click_shift(window: &WebviewWindow, shift: Shift) -> Result<(), &'static str> {
+    let selector = match shift {
+        Shift::Arrival => ".box-in",
+        Shift::Departure => ".box-out",
+    };
+    let script = format!(
+        r##"(function() {{
+            var node = document.querySelector("{selector}");
+            if (!node) return "missing";
+            node.click();
+            return "clicked";
+        }})()"##
+    );
+    let (tx, rx) = mpsc::channel();
+    window
+        .eval_with_callback(script, move |value| {
+            let _ = tx.send(value);
+        })
+        .map_err(|_| "无法提交考勤")?;
+    let raw = rx
+        .recv_timeout(Duration::from_secs(8))
+        .map_err(|_| "提交考勤超时")?;
+    if raw.contains("clicked") {
+        Ok(())
+    } else {
+        Err("考勤页面结构已变化，未提交")
+    }
+}
+
+async fn wait_for_punch(window: &WebviewWindow, shift: Shift) -> Result<PageProbe, &'static str> {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let probe = probe(window)?;
+        let done = match shift {
+            Shift::Arrival => probe.arrival.is_some(),
+            Shift::Departure => probe.departure.is_some(),
+        };
+        if done || probe.early_leave || Instant::now() >= deadline {
+            return Ok(probe);
+        }
+        sleep_ms(300).await?;
     }
 }
 
@@ -539,15 +590,6 @@ fn fetch_captcha_src(window: &WebviewWindow) -> Result<String, &'static str> {
     Ok(String::new())
 }
 
-async fn recognize_captcha(app: &AppHandle, src: &str) {
-    let Some(image) = decode_data_url(src) else {
-        return;
-    };
-    let resource = app.path().resource_dir().ok();
-    let dir = ocr::model_dir(resource.as_deref());
-    let _ = tauri::async_runtime::spawn_blocking(move || ocr::recognize(&dir, &image)).await;
-}
-
 async fn recv_page(
     rx: std::sync::Arc<Mutex<mpsc::Receiver<Url>>>,
     timeout: Duration,
@@ -595,7 +637,10 @@ fn probe(window: &WebviewWindow) -> Result<PageProbe, &'static str> {
                         if (at >= 0) found.push(text.slice(at, at + 24).replace(/\s+/g, " ").trim());
                     });
                     return found.join("；");
-                })()
+                })(),
+                arrivalText: ((document.querySelector(".box-in") || {}).innerText || "").replace(/\s+/g, " ").trim(),
+                departureText: ((document.querySelector(".box-out") || {}).innerText || "").replace(/\s+/g, " ").trim(),
+                earlyLeave: (((document.body && document.body.innerText) || "").indexOf("提前离岗") >= 0)
             })"##,
             move |value| {
                 let _ = tx.send(value);
@@ -647,7 +692,42 @@ fn parse_probe(raw: &str) -> Result<PageProbe, &'static str> {
             .chars()
             .take(80)
             .collect(),
+        arrival: clock_from(
+            object
+                .get("arrivalText")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        ),
+        departure: clock_from(
+            object
+                .get("departureText")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        ),
+        early_leave: object.get("earlyLeave").and_then(|v| v.as_bool()) == Some(true),
     })
+}
+
+fn clock_from(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index + 4 < bytes.len() {
+        if bytes[index].is_ascii_digit()
+            && bytes[index + 1].is_ascii_digit()
+            && bytes[index + 2] == b':'
+            && bytes[index + 3].is_ascii_digit()
+            && bytes[index + 4].is_ascii_digit()
+        {
+            let value = &text[index..index + 5];
+            if value[0..2].parse::<u8>().is_ok_and(|h| h < 24)
+                && value[3..5].parse::<u8>().is_ok_and(|m| m < 60)
+            {
+                return Some(value.to_string());
+            }
+        }
+        index += 1;
+    }
+    None
 }
 
 fn decode_data_url(src: &str) -> Option<Vec<u8>> {
@@ -749,5 +829,10 @@ mod tests {
         );
         let png = decode_data_url("data:image/png;base64,iVBORw0KGgo=").unwrap();
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(
+            clock_from("进入办公室 已打卡 08:25").as_deref(),
+            Some("08:25")
+        );
+        assert_eq!(clock_from("离开办公室 下班"), None);
     }
 }

@@ -8,15 +8,15 @@ import {
   Globe,
   KeyRound,
   LoaderCircle,
-  type LucideIcon,
   Server,
   ShieldCheck,
   UserRound,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { InputGroup } from '@/components/InputGroup'
 import { Button } from '@/components/ui/button'
-import { verifyLogin } from '@/lib/ipc'
+import { revealPassword, verifyLogin } from '@/lib/ipc'
 import { cn } from '@/lib/utils'
 import type { Preferences } from './model'
 
@@ -44,36 +44,6 @@ const STATES = {
   verified: [CircleCheck, '预览验证通过', 'text-success'],
   failed: [CircleAlert, '预览验证失败', 'text-destructive'],
 } as const
-
-function ServiceField({
-  label,
-  icon: Icon,
-  trailing,
-  ...input
-}: ComponentProps<'input'> & { label: string; icon: LucideIcon; trailing?: ReactNode }) {
-  return (
-    <label className={input.type === 'url' ? 'col-span-2' : undefined}>
-      {label}
-      <span className="relative mt-1 block">
-        <Icon
-          aria-hidden
-          size={15}
-          className="pointer-events-none absolute top-2.5 left-3 text-muted-foreground"
-        />
-        <input
-          className={cn(
-            'field pl-9 enabled:hover:bg-elevated aria-invalid:ring-1 aria-invalid:ring-destructive',
-            trailing && 'pr-9',
-          )}
-          spellCheck={false}
-          autoComplete="off"
-          {...input}
-        />
-        {trailing}
-      </span>
-    </label>
-  )
-}
 
 export function AttendanceService({
   preferences,
@@ -123,7 +93,22 @@ export function AttendanceService({
     if (!typed) return
     setTyped(false)
     onChange({ ...preferences, hasPassword: value.length > 0, verified: false }, value)
-    if (password.current) password.current.value = ''
+    if (password.current && !visible) password.current.value = ''
+  }
+
+  async function toggleVisible() {
+    if (disabled) return
+    const input = password.current
+    if (!visible && input && !input.value && hasPassword && !preview) {
+      try {
+        input.value = await revealPassword()
+      } catch {
+        setBlocked('无法读取已保存的密码。')
+        return
+      }
+    }
+    setVisible(current => !current)
+    input?.focus({ preventScroll: true })
   }
 
   async function verify() {
@@ -137,7 +122,7 @@ export function AttendanceService({
         setBlocked(outcome.verified ? '' : outcome.message)
         if (outcome.verified) onChange({ ...preferences, verified: true })
       } catch {
-        setBlocked('登录验证没有完成，未发送账号密码。')
+        setBlocked('登录验证没有完成。')
       } finally {
         setPhase('idle')
       }
@@ -148,7 +133,6 @@ export function AttendanceService({
 
   useEffect(() => {
     if (!preview || phase !== 'checking' || disabled) return
-    // 在下一帧提交本地样例结果；修改输入或离开页面时取消，不请求网站。
     const frame = requestAnimationFrame(() => {
       const passed = account.toLowerCase() !== 'fail'
       onChange({ ...preferences, verified: passed })
@@ -175,67 +159,79 @@ export function AttendanceService({
         <Server aria-hidden size={16} />
         考勤服务
       </h2>
-      <p className="mt-1 text-xs leading-5 text-muted-foreground" id="service-note">
-        {preview
-          ? '仅作本地预览，不联网。请只填测试信息，账号 fail 可模拟失败。'
-          : '地址、账号和密码即时保存在本地。验证登录会按企业页面流程认证，不会提交考勤。'}
-      </p>
+      {preview && (
+        <p className="mt-1 text-xs leading-5 text-muted-foreground" id="service-note">
+          仅作本地预览，不联网。请只填测试信息，账号 fail 可模拟失败。
+        </p>
+      )}
       <fieldset
         disabled={disabled}
-        aria-describedby={error ? 'service-note service-error' : 'service-note'}
+        aria-describedby={
+          error ? 'service-note service-error' : preview ? 'service-note' : undefined
+        }
         className="mt-3 grid grid-cols-2 gap-3 text-[13px]"
         onKeyDown={event => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing) verify()
         }}
       >
-        <ServiceField
-          label="网站地址"
-          icon={Globe}
-          type="url"
-          placeholder="https://example.org/"
-          aria-invalid={draft.address !== undefined}
-          value={draft.address ?? address}
-          onChange={event => edit('address', event.currentTarget.value)}
-        />
-        <ServiceField
-          label="账号"
-          icon={UserRound}
-          placeholder={preview ? '测试账号' : '未配置'}
-          aria-invalid={draft.account !== undefined}
-          value={draft.account ?? account}
-          onChange={event => edit('account', event.currentTarget.value)}
-        />
-        <ServiceField
-          label="密码"
-          icon={KeyRound}
-          ref={password}
-          type={visible ? 'text' : 'password'}
-          autoComplete="new-password"
-          disabled={disabled}
-          placeholder={hasPassword ? '••••••••' : '未配置'}
-          trailing={
-            <button
-              type="button"
-              className="absolute top-1.5 right-1.5 icon-button"
-              aria-label={visible ? '隐藏密码' : '显示密码'}
-              disabled={disabled}
-              onClick={() => setVisible(current => !current)}
-            >
-              {visible ? <EyeOff aria-hidden size={15} /> : <Eye aria-hidden size={15} />}
-            </button>
-          }
-          onChange={event => {
-            if (disabled) return
-            setTyped(true)
-            setPhase('idle')
-            onChange({
-              ...preferences,
-              hasPassword: !!event.currentTarget.value || hasPassword,
-              verified: false,
-            })
-          }}
-          onBlur={commitPassword}
-        />
+        <label className="col-span-2 grid gap-1" htmlFor="service-address">
+          网站地址
+          <InputGroup
+            id="service-address"
+            icon={Globe}
+            type="url"
+            placeholder="https://example.org/"
+            invalid={draft.address !== undefined}
+            value={draft.address ?? address}
+            onChange={event => edit('address', event.currentTarget.value)}
+          />
+        </label>
+        <label className="grid gap-1" htmlFor="service-account">
+          账号
+          <InputGroup
+            id="service-account"
+            icon={UserRound}
+            placeholder={preview ? '测试账号' : '未配置'}
+            invalid={draft.account !== undefined}
+            value={draft.account ?? account}
+            onChange={event => edit('account', event.currentTarget.value)}
+          />
+        </label>
+        <label className="grid gap-1" htmlFor="service-password">
+          密码
+          <InputGroup
+            id="service-password"
+            icon={KeyRound}
+            ref={password}
+            type={visible ? 'text' : 'password'}
+            autoComplete="new-password"
+            disabled={disabled}
+            placeholder={hasPassword ? '••••••••' : '未配置'}
+            trailing={
+              <button
+                type="button"
+                className="icon-button size-7"
+                aria-label={visible ? '隐藏密码' : '显示密码'}
+                disabled={disabled}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => void toggleVisible()}
+              >
+                {visible ? <EyeOff aria-hidden size={15} /> : <Eye aria-hidden size={15} />}
+              </button>
+            }
+            onChange={event => {
+              if (disabled) return
+              setTyped(true)
+              setPhase('idle')
+              onChange({
+                ...preferences,
+                hasPassword: !!event.currentTarget.value || hasPassword,
+                verified: false,
+              })
+            }}
+            onBlur={commitPassword}
+          />
+        </label>
       </fieldset>
       <div className="mt-4 flex items-center justify-between gap-3">
         <div role="status" className={cn('flex items-center gap-1.5 text-xs', statusColor)}>

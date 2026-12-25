@@ -1,6 +1,6 @@
 # NotLate
 
-面向 macOS 和 Windows 的轻量托盘式考勤助手。当前已接入本地计划、官方节假日、记录、日志、开机启动、系统通知、外观持久化，以及网站地址、账号和密码的本地保存。验证登录、状态刷新会创建隔离的企业 WebView，按已观察的 CAS 页面流程认证，登录后只读查看门户考勤信息，然后释放会话。**本轮已在内网完成真实登录并进入 `/oshome`，未提交考勤。** 本地 OCR 可离线识别登录页图像；验证码准确率仍需继续观察。密码作为普通本地配置写入应用目录，不回传到界面快照或日志。HTTP 传输风险仍然存在，自动执行保持关闭。
+面向 macOS 和 Windows 的轻量托盘式考勤助手。当前已接入本地计划、官方节假日、记录、日志、开机启动、系统通知、外观持久化，以及网站地址、账号和密码的本地保存。验证登录、状态刷新和考勤任务都会创建隔离的企业 WebView，按已观察的 CAS 页面流程认证，完成后释放。验证成功后结果写入 `config.json`，重启后无需重新验证。托盘尚未打卡时展示计划时间，已完成时展示平台返回的实际打卡时间。手动打卡先在本地校验计划与有效时间窗口，未满足时不登录企业平台。本地 OCR 可离线识别登录页图像。密码作为普通本地配置写入应用目录，不回传到界面快照或日志。HTTP 传输风险仍然存在。
 
 ## 本地开发
 
@@ -17,9 +17,9 @@ pnpm dev
 
 `pnpm dev:preview` 使用独立标识 `io.github.oljc.notlate.preview`，只在本地展示界面样例，不联网、不写入计划或记录、不执行考勤。预览与正式开发实例可分开验证，但仍共用 `127.0.0.1:1420`。
 
-首次交互打开应用设置。主题写入应用配置目录下的 `appearance.json`，计划与偏好写入 `config.json`，执行记录写入应用数据目录下的 `records.json`，诊断日志写入应用日志目录。保存失败保留上次有效配置；配置损坏时恢复默认并关闭自动执行。开机启动在系统操作成功后才保存偏好：macOS 写入 `~/Library/LaunchAgents/io.github.oljc.notlate.plist` 并以 `--silent` 启动，Windows 写入当前用户 Run 项。之后手动启动显示托盘面板，重复启动激活现有实例。点击托盘图标切换面板，失焦或按 Esc 收起。托盘入口打开考勤计划、执行记录或应用设置。关闭功能窗口仍驻留，使用面板上的退出按钮结束进程。
+首次交互打开应用设置。主题、账号密码、验证结果、最近考勤状态、考勤计划、官方节假日、日期覆盖和执行记录统一写入应用目录下的 `config.json`，诊断日志仍独立写入应用日志目录。保存失败保留上次有效配置；配置损坏时恢复默认并关闭自动执行。开机启动在系统操作成功后才保存偏好：macOS 写入 `~/Library/LaunchAgents/io.github.oljc.notlate.plist` 并以 `--silent` 启动，Windows 写入当前用户 Run 项。之后手动启动显示托盘面板，重复启动激活现有实例。点击托盘图标切换面板，失焦或按 Esc 收起。托盘入口打开考勤计划、执行记录或应用设置。关闭功能窗口仍驻留，使用面板上的退出按钮结束进程。
 
-内置 2025、2026 年国务院办公厅放假安排。未覆盖年份仅按星期展示并提示，自动计划不会把未知日期当作已确认工作日。固定默认时刻、换季日期、下班截止时间和考勤时区仍待确认；当前日期计算暂按 UTC+8 候选处理。
+内置国务院办公厅今年及明年放假安排，并写入 `config.json`。未发布官方安排的年份仅按星期展示并提示，自动计划不会把未知日期当作已确认工作日。默认计划为上班 08:25、下班 17:31；换季日期仍待确认。当前日期计算暂按 UTC+8 候选处理。
 
 ## 检查与构建
 
@@ -51,6 +51,6 @@ macOS 打开未公证应用时，需在系统设置的隐私与安全性中确�
 ## 工程边界
 
 - `src/`：单入口按窗口标识渲染托盘或功能窗口。`features/{tray,schedule,records,settings}` 承载界面。`components.json` 配置 shadcn/ui，组件源码在 `src/components/ui/`。语义颜色和降级样式在 `src/styles/globals.css`，共享动效在 `src/lib/motion.ts`。
-- `src-tauri/src/`：`desktop.rs` 管理原生窗口，`state.rs` 管理业务状态和持久化，`config.rs`、`calendar.rs`、`records.rs`、`scheduler.rs`、`attendance.rs`、`enterprise.rs`、`ocr.rs`、`system.rs`、`storage.rs` 与 `log.rs` 分别处理计划校验、官方日历、记录保留、下次计划计算、执行门禁、企业公开页检查、本地 OCR、开机启动与通知、原子写入和脱敏日志，`commands.rs` 提供窄接口。新增 IPC 时同步检查 `build.rs` 的命令清单、`capabilities/` 的本地 WebView 授权、`src/lib/ipc.ts` 的边界校验和两端测试。
+- `src-tauri/src/`：`desktop.rs` 管理原生窗口，`state.rs` 管理业务状态和单一 `config.json` 持久化，`config.rs`、`calendar.rs`、`records.rs`、`scheduler.rs`、`attendance.rs`、`enterprise.rs`、`ocr.rs`、`system.rs`、`storage.rs` 与 `log.rs` 分别处理计划校验、官方日历、记录保留、下次计划计算、执行判断、企业认证与考勤任务、本地 OCR、开机启动与通知、原子写入和脱敏日志，`commands.rs` 提供窄接口。新增 IPC 时同步检查 `build.rs` 的命令清单、`capabilities/` 的本地 WebView 授权、`src/lib/ipc.ts` 的边界校验和两端测试。
 - 未开放通用文件、Shell、外部导航或远程 IPC 权限。托盘定位和单实例插件仅在 Rust 中使用。不要通过命令行传递凭据或其他敏感数据。
 - 平台目标是 macOS 13+ 和 Windows 10 22H2+（优先 Windows 11）。旧系统 WebView 的 CSS 支持、跨屏缩放与窗口材质需分别实测。Windows 10 常规支持已结束。macOS 原生透明窗口使用 Tauri 的私有 API 选项，不面向 Mac App Store。开发构建不等同于已签名、公证或验收的发行包。

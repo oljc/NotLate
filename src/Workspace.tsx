@@ -8,7 +8,12 @@ import { Loading } from '@/components/Loading'
 import { Button } from '@/components/ui/button'
 import { Wordmark } from '@/components/Wordmark'
 import type { Filter } from '@/features/records/model'
-import { type CalendarView, defaultPlan } from '@/features/schedule/model'
+import {
+  type CalendarView,
+  defaultPlan,
+  defaultRules,
+  type PlanRules,
+} from '@/features/schedule/model'
 import { defaultPreferences } from '@/features/settings/model'
 import {
   type AppSnapshot,
@@ -16,6 +21,7 @@ import {
   clearRecords,
   closeMain,
   type DesktopSnapshot,
+  invokeCode,
   type Page,
   parseAppSnapshot,
   resetSettings,
@@ -87,6 +93,7 @@ export default function Workspace({
   const [loadError, setLoadError] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [calendarYears, setCalendarYears] = useState<number[]>([])
+  const [rules, setRules] = useState<PlanRules>(defaultRules)
   const offsets = useRef({ schedule: 0, records: 0, settings: 0 })
   const reduce = useReducedMotion()
   const preview = samples !== null
@@ -98,6 +105,7 @@ export default function Workspace({
     onEnabledChange(next.enabled)
     onSaved(next)
     setCalendarYears(next.calendarYears)
+    setRules(next.rules)
     setSaveError('')
   })
 
@@ -158,8 +166,12 @@ export default function Workspace({
       return
     }
     try {
-      apply(await savePlan({ ...next, enabled: false }))
-    } catch {
+      apply(await savePlan(next))
+    } catch (error) {
+      if (invokeCode(error) === 'VALIDATION' && next.enabled) {
+        setSaveError('请先完成登录验证。')
+        return
+      }
       setSaveError('未能保存考勤计划，已保留上次有效配置。')
     }
   }
@@ -232,112 +244,116 @@ export default function Workspace({
 
   const header = pages[page]
   return (
-    <div className="workspace flex h-screen gap-3 overflow-hidden p-3">
-      <aside className="surface w-40 shrink-0 px-2 py-3 shadow-[0_1px_0_rgb(255_255_255/35%)]">
-        <div data-tauri-drag-region className="flex h-10 items-center gap-1.5 px-2">
-          <img src={orbit} alt="" className="size-7" />
-          <Wordmark />
-        </div>
-        <nav aria-label="功能导航" className="mt-5 grid gap-1">
-          {order.map(key => {
-            const { title, icon: Icon } = pages[key]
-            return (
-              <motion.button
-                type="button"
-                key={key}
-                onClick={() => navigate(key)}
-                aria-current={page === key ? 'page' : undefined}
-                whileTap={reduce ? {} : { scale: 0.98 }}
+    <div className="workspace flex h-screen flex-col overflow-hidden">
+      <div data-tauri-drag-region className="titlebar-safe shrink-0" />
+      <div className="flex min-h-0 flex-1 gap-3 px-3 pb-3">
+        <aside className="sidebar w-40 shrink-0 px-2 py-3">
+          <div data-tauri-drag-region className="flex h-10 items-center gap-1.5 px-2">
+            <img src={orbit} alt="" className="size-7" />
+            <Wordmark />
+          </div>
+          <nav aria-label="功能导航" className="mt-5 grid gap-1">
+            {order.map(key => {
+              const { title, icon: Icon } = pages[key]
+              return (
+                <motion.button
+                  type="button"
+                  key={key}
+                  onClick={() => navigate(key)}
+                  aria-current={page === key ? 'page' : undefined}
+                  whileTap={reduce ? {} : { scale: 0.98 }}
+                  className={cn(
+                    'relative isolate flex h-10 items-center gap-2.5 rounded-lg px-3 text-[13px] font-medium transition-colors',
+                    page === key ? 'text-primary-text' : 'hover:bg-foreground/5',
+                  )}
+                >
+                  {page === key && (
+                    <motion.span
+                      layoutId="navigation"
+                      transition={glide}
+                      className="absolute inset-0 -z-10 rounded-lg bg-primary/10"
+                    />
+                  )}
+                  <Icon aria-hidden size={17} strokeWidth={1.8} />
+                  {title}
+                </motion.button>
+              )
+            })}
+          </nav>
+        </aside>
+        <main className="flex min-w-0 flex-1 flex-col">
+          <header
+            data-tauri-drag-region
+            className={cn(
+              'flex shrink-0 items-center justify-between px-3 transition-[height] duration-250',
+              compact ? 'h-9' : 'h-16',
+            )}
+          >
+            <motion.div key={page} {...enter(reduce)}>
+              <h1
                 className={cn(
-                  'relative isolate flex h-10 items-center gap-2.5 rounded-lg px-3 text-[13px] font-medium transition-colors',
-                  page === key ? 'text-primary-text' : 'hover:bg-foreground/5',
+                  'font-semibold transition-[font-size] duration-250',
+                  compact ? 'text-sm' : 'text-[22px]',
                 )}
               >
-                {page === key && (
-                  <motion.span
-                    layoutId="navigation"
-                    transition={glide}
-                    className="absolute inset-0 -z-10 rounded-lg bg-primary/10"
-                  />
-                )}
-                <Icon aria-hidden size={17} strokeWidth={1.8} />
-                {title}
-              </motion.button>
-            )
-          })}
-        </nav>
-      </aside>
-      <main className="flex min-w-0 flex-1 flex-col">
-        <header
-          data-tauri-drag-region
-          className={cn(
-            'flex shrink-0 items-center justify-between px-3 transition-[height] duration-250',
-            compact ? 'h-9' : 'h-16',
+                {header.title}
+              </h1>
+              {!compact && <p className="text-xs text-muted-foreground">{header.description}</p>}
+            </motion.div>
+            {preview && (
+              <span className="rounded-md bg-primary/9 px-2 py-1 text-xs font-medium text-primary-text">
+                界面预览 · 模拟数据
+              </span>
+            )}
+          </header>
+          {(saveError || snapshot.configWarning || snapshot.recordsWarning) && (
+            <p role="alert" className="px-3 text-xs text-destructive">
+              {saveError ||
+                (snapshot.configWarning
+                  ? '本地配置损坏，已恢复默认并关闭自动执行。'
+                  : '执行记录损坏，已重新初始化本地记录。')}
+            </p>
           )}
-        >
-          <motion.div key={page} {...enter(reduce)}>
-            <h1
-              className={cn(
-                'font-semibold transition-[font-size] duration-250',
-                compact ? 'text-sm' : 'text-[22px]',
-              )}
+          <Suspense fallback={<Loading />}>
+            <ScrollPage
+              key={page}
+              initial={offsets.current[page]}
+              onOffset={offset => {
+                offsets.current[page] = offset
+                setCompact(current => offset > (current ? 6 : 38))
+              }}
             >
-              {header.title}
-            </h1>
-            {!compact && <p className="text-xs text-muted-foreground">{header.description}</p>}
-          </motion.div>
-          {preview && (
-            <span className="rounded-md bg-primary/9 px-2 py-1 text-xs font-medium text-primary-text">
-              界面预览 · 模拟数据
-            </span>
-          )}
-        </header>
-        {(saveError || snapshot.configWarning || snapshot.recordsWarning) && (
-          <p role="alert" className="px-3 text-xs text-destructive">
-            {saveError ||
-              (snapshot.configWarning
-                ? '本地配置损坏，已恢复默认并关闭自动执行。'
-                : '执行记录损坏，已重新初始化本地记录。')}
-          </p>
-        )}
-        <Suspense fallback={<Loading />}>
-          <ScrollPage
-            key={page}
-            initial={offsets.current[page]}
-            onOffset={offset => {
-              offsets.current[page] = offset
-              setCompact(current => offset > (current ? 6 : 38))
-            }}
-          >
-            {page === 'schedule' && (
-              <Schedule
-                plan={{ ...plan, enabled: preview ? enabled : plan.enabled }}
-                preview={preview}
-                onChange={value => void persistPlan(value)}
-                view={calendar}
-                onViewChange={setCalendar}
-                onInvalidChange={setInvalid}
-                calendarYears={calendarYears}
-              />
-            )}
-            {page === 'records' && (
-              <Records records={records} cleared={cleared} filter={filter} onFilter={setFilter} />
-            )}
-            {page === 'settings' && (
-              <Settings
-                snapshot={snapshot}
-                onSaved={onSaved}
-                preview={preview}
-                preferences={preferences}
-                onChange={(value, password) => void persistPreferences(value, password)}
-                onInvalidChange={setInvalid}
-                onClear={() => void clear()}
-                onReset={reset}
-              />
-            )}
-          </ScrollPage>
-        </Suspense>
-      </main>
+              {page === 'schedule' && (
+                <Schedule
+                  plan={{ ...plan, enabled: preview ? enabled : plan.enabled }}
+                  preview={preview}
+                  onChange={value => void persistPlan(value)}
+                  view={calendar}
+                  onViewChange={setCalendar}
+                  onInvalidChange={setInvalid}
+                  calendarYears={calendarYears}
+                  rules={rules}
+                />
+              )}
+              {page === 'records' && (
+                <Records records={records} cleared={cleared} filter={filter} onFilter={setFilter} />
+              )}
+              {page === 'settings' && (
+                <Settings
+                  snapshot={snapshot}
+                  onSaved={onSaved}
+                  preview={preview}
+                  preferences={preferences}
+                  onChange={(value, password) => void persistPreferences(value, password)}
+                  onInvalidChange={setInvalid}
+                  onClear={() => void clear()}
+                  onReset={reset}
+                />
+              )}
+            </ScrollPage>
+          </Suspense>
+        </main>
+      </div>
       {pending && (
         <LeaveDialog
           cancel={() => setPending(undefined)}
@@ -375,7 +391,7 @@ function ScrollPage({
     <div
       ref={scroll}
       onScroll={event => onOffset(event.currentTarget.scrollTop)}
-      className="min-h-0 flex-1 overflow-y-auto px-3 pt-3 pb-5"
+      className="scroll-page min-h-0 flex-1 overflow-y-auto px-3 pt-3 pb-5"
     >
       <div className="page-body">{children}</div>
     </div>
@@ -395,7 +411,7 @@ function LeaveDialog({ cancel, discard }: { cancel: () => void; discard: () => P
       ref={dialog}
       onCancel={cancel}
       aria-labelledby="discard-title"
-      className="floating-layer m-auto w-80 rounded-xl p-5 text-foreground backdrop:bg-black/20"
+      className="floating-layer m-auto w-80 rounded-[11px] p-5 text-foreground backdrop:bg-black/20"
     >
       <h2 id="discard-title" className="section-title">
         放弃未保存的输入？

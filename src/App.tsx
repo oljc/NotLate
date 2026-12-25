@@ -1,6 +1,15 @@
 import { listen } from '@tauri-apps/api/event'
 import { MotionConfig } from 'motion/react'
-import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { Loading } from '@/components/Loading'
 import { Button } from '@/components/ui/button'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -64,6 +73,15 @@ export function App({ label }: { label: string }) {
     if (theme === 'system') media.addEventListener('change', sync)
     return () => media.removeEventListener('change', sync)
   }, [theme])
+
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    const media = window.matchMedia('(prefers-reduced-transparency: reduce)')
+    const sync = () => root.toggleAttribute('data-reduced-transparency', media.matches)
+    sync()
+    media.addEventListener('change', sync)
+    return () => media.removeEventListener('change', sync)
+  }, [])
 
   useEffect(() => {
     if (label !== 'tray' && label !== 'main') return
@@ -142,19 +160,28 @@ export function App({ label }: { label: string }) {
   }, [label, attempt])
 
   if (label !== 'main' && label !== 'tray') return <p role="alert">未知窗口</p>
+  const frame = (content: ReactNode) =>
+    label === 'main' ? (
+      <div className="flex h-screen flex-col">
+        <div data-tauri-drag-region className="titlebar-safe shrink-0" />
+        <div className="min-h-0 flex-1">{content}</div>
+      </div>
+    ) : (
+      content
+    )
   if (failed) {
-    return (
+    return frame(
       <div role="alert" className="space-y-3 p-4">
         <p>无法读取应用状态</p>
         <Button onClick={() => setAttempt(n => n + 1)}>重试</Button>
-      </div>
+      </div>,
     )
   }
-  if (!snapshot) return <Loading />
+  if (!snapshot) return frame(<Loading />)
   return (
     <MotionConfig reducedMotion="user">
       <TooltipProvider>
-        <Suspense fallback={<Loading />}>
+        <Suspense fallback={frame(<Loading />)}>
           {label === 'tray' ? (
             <Tray
               snapshot={snapshot}
@@ -162,6 +189,7 @@ export function App({ label }: { label: string }) {
               enabled={enabled}
               onEnabledChange={changeEnabled}
               onStatusChange={reportStatus}
+              onSnapshot={setSnapshot}
             />
           ) : (
             <Workspace

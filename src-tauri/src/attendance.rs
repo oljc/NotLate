@@ -1,11 +1,30 @@
 use crate::{
-    calendar::{self, DayMark},
-    config::{Plan, TimeRule, Triggers},
+    calendar::{self, Catalog},
+    config::{
+        ARRIVAL_WINDOW_END, ARRIVAL_WINDOW_START, DEPARTURE_SUMMER_START, DEPARTURE_WINTER_START,
+        Plan, TimeRule, Triggers,
+    },
     records::ExecutionRecord,
 };
-use std::collections::BTreeMap;
 
-const BLOCKED: &str = "企业服务尚未接入，HTTP 传输安全未确认，未发送凭据";
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code)] // 换季日期确认前只保留映射，不构造具体季节。
+pub(crate) enum Season {
+    Winter,
+    Summer,
+}
+
+/// 企业换季日期尚未确认，不推测具体切换日。
+pub(crate) fn season(_date: &str) -> Option<Season> {
+    None
+}
+
+pub(crate) fn departure_window_start(season: Option<Season>) -> &'static str {
+    match season {
+        Some(Season::Summer) => DEPARTURE_SUMMER_START,
+        Some(Season::Winter) | None => DEPARTURE_WINTER_START,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Shift {
@@ -71,6 +90,7 @@ impl Trigger {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Decision {
     Ignore,
+    Execute,
     Record {
         result: &'static str,
         reason: &'static str,
@@ -81,7 +101,7 @@ pub(crate) fn decide(
     date: &str,
     now: &str,
     plan: &Plan,
-    calendar: &BTreeMap<String, DayMark>,
+    catalog: &Catalog,
     records: &[ExecutionRecord],
     shift: Shift,
     trigger: Trigger,
@@ -96,44 +116,95 @@ pub(crate) fn decide(
     if already_handled(records, date, shift) {
         return Decision::Ignore;
     }
-    if !calendar::year_covered(date) && !plan.overrides.contains_key(date) {
+    if !catalog.year_covered(date) && !plan.overrides.contains_key(date) {
         return Decision::Record {
             result: "skipped",
             reason: "当年官方节假日数据尚未覆盖，未将未知日期当作已确认工作日",
         };
     }
-    if !calendar::is_workday(date, plan, calendar) {
-        return if trigger == Trigger::Manual {
-            Decision::Record {
-                result: "skipped",
-                reason: "休息日不自动执行；手动操作仍须真实出勤并获企业授权",
-            }
+    if trigger == Trigger::Manual {
+        return if manual_limit(now, plan, date, shift).is_none() {
+            Decision::Execute
         } else {
             Decision::Ignore
         };
     }
-    match window(shift, now) {
+    if !calendar::is_workday(date, plan, &catalog.marks()) {
+        return Decision::Ignore;
+    }
+    if shift == Shift::Departure && season(date).is_none() {
+        return Decision::Record {
+            result: "skipped",
+            reason: "换季日期尚未确认，暂不自动执行下班考勤",
+        };
+    }
+    if !plan_reached(shift.rule(plan, date), now) {
+        return Decision::Ignore;
+    }
+    match window(shift, date, now) {
         Window::Before => Decision::Ignore,
         Window::After => Decision::Record {
             result: "missed",
             reason: "已超出有效窗口，不自动补打历史考勤",
         },
-        Window::Open => Decision::Record {
-            result: "failed",
-            reason: BLOCKED,
-        },
-        Window::Unconfirmed => Decision::Record {
-            result: "skipped",
-            reason: "换季日期尚未确认，暂不自动执行下班考勤",
-        },
+        Window::Open => Decision::Execute,
     }
+}
+
+pub(crate) fn planned_label(rule: &TimeRule) -> Option<String> {
+    match rule {
+        TimeRule::Fixed { start: Some(start) } => Some(start.clone()),
+        TimeRule::Range { start, end } => Some(format!("{start}–{end}")),
+        TimeRule::Fixed { start: None } => None,
+    }
+}
+
+pub(crate) fn card_status_on(
+    shift: Shift,
+    date: &str,
+    now: &str,
+    rule: &TimeRule,
+    actual: Option<&str>,
+) -> &'static str {
+    if actual.is_some() {
+        return "completed";
+    }
+    if planned_label(rule).is_none() {
+        return "unset";
+    }
+    match window(shift, date, now) {
+        Window::Before => "early",
+        Window::Open => "pending",
+        Window::After => "missed",
+    }
+}
+
+pub(crate) fn manual_limit(
+    now: &str,
+    plan: &Plan,
+    date: &str,
+    shift: Shift,
+) -> Option<&'static str> {
+    if planned_label(shift.rule(plan, date)).is_none() {
+        return Some("请先设置考勤计划");
+    }
+    match (shift, window(shift, date, now)) {
+        (_, Window::Open) => None,
+        (Shift::Arrival, Window::Before) => Some("未到上班时间"),
+        (Shift::Departure, Window::Before) => Some("未到下班时间"),
+        (_, Window::After) => Some("已错过打卡时间"),
+    }
+}
+
+pub(crate) fn rule_for<'a>(shift: Shift, plan: &'a Plan, date: &str) -> &'a TimeRule {
+    shift.rule(plan, date)
 }
 
 pub(crate) fn due_shifts(
     date: &str,
     now: &str,
     plan: &Plan,
-    calendar: &BTreeMap<String, DayMark>,
+    catalog: &Catalog,
     records: &[ExecutionRecord],
     trigger: Trigger,
 ) -> Vec<(Shift, Decision)> {
@@ -143,7 +214,7 @@ pub(crate) fn due_shifts(
             if trigger == Trigger::Timer && !timer_reached(shift.rule(plan, date), now) {
                 return None;
             }
-            let decision = decide(date, now, plan, calendar, records, shift, trigger);
+            let decision = decide(date, now, plan, catalog, records, shift, trigger);
             (decision != Decision::Ignore).then_some((shift, decision))
         })
         .collect()
@@ -172,14 +243,11 @@ fn already_handled(records: &[ExecutionRecord], date: &str, shift: Shift) -> boo
     records.iter().any(|record| {
         record.date == date
             && record.shift == shift.key()
-            && matches!(
-                record.result.as_str(),
-                "running" | "success" | "skipped" | "failed" | "missed" | "unknown"
-            )
+            && matches!(record.result.as_str(), "success" | "skipped" | "missed")
     })
 }
 
-fn timer_reached(rule: &TimeRule, now: &str) -> bool {
+fn plan_reached(rule: &TimeRule, now: &str) -> bool {
     match rule {
         TimeRule::Fixed { start: Some(start) } => now >= start.as_str(),
         TimeRule::Range { start, .. } => now >= start.as_str(),
@@ -187,20 +255,30 @@ fn timer_reached(rule: &TimeRule, now: &str) -> bool {
     }
 }
 
+fn timer_reached(rule: &TimeRule, now: &str) -> bool {
+    plan_reached(rule, now)
+}
+
 enum Window {
     Before,
     Open,
     After,
-    Unconfirmed,
 }
 
-fn window(shift: Shift, now: &str) -> Window {
+fn window(shift: Shift, date: &str, now: &str) -> Window {
     match shift {
-        Shift::Arrival if now < "08:00" => Window::Before,
-        Shift::Arrival if now < "08:30" => Window::Open,
+        Shift::Arrival if now < ARRIVAL_WINDOW_START => Window::Before,
+        Shift::Arrival if now < ARRIVAL_WINDOW_END => Window::Open,
         Shift::Arrival => Window::After,
-        // 换季日期未确认前，不把 17:30 或 18:00 当作已生效的下班窗口。
-        Shift::Departure => Window::Unconfirmed,
+        Shift::Departure if now < departure_window_start(season(date)) => Window::Before,
+        Shift::Departure => Window::Open,
+    }
+}
+
+pub(crate) fn window_bounds(shift: Shift, date: &str) -> (&'static str, Option<&'static str>) {
+    match shift {
+        Shift::Arrival => (ARRIVAL_WINDOW_START, Some(ARRIVAL_WINDOW_END)),
+        Shift::Departure => (departure_window_start(season(date)), None),
     }
 }
 
@@ -224,30 +302,63 @@ mod tests {
     }
 
     #[test]
-    fn refuses_network_and_does_not_invent_departure_season_windows() {
-        let calendar = calendar::official();
+    fn executes_open_arrival_and_does_not_invent_departure_season_windows() {
+        let catalog = calendar::builtin_catalog();
         let plan = enabled_plan();
         assert_eq!(
             decide(
                 "2026-12-24",
                 "08:12",
                 &plan,
-                &calendar,
+                &catalog,
                 &[],
                 Shift::Arrival,
                 Trigger::Timer
             ),
-            Decision::Record {
-                result: "failed",
-                reason: BLOCKED
-            }
+            Decision::Execute
+        );
+        assert_eq!(
+            decide(
+                "2026-12-24",
+                "08:10",
+                &plan,
+                &catalog,
+                &[],
+                Shift::Arrival,
+                Trigger::Startup
+            ),
+            Decision::Ignore
+        );
+        assert_eq!(
+            decide(
+                "2026-12-24",
+                "08:28",
+                &plan,
+                &catalog,
+                &[],
+                Shift::Arrival,
+                Trigger::Startup
+            ),
+            Decision::Execute
+        );
+        assert_eq!(
+            decide(
+                "2026-12-24",
+                "08:29",
+                &plan,
+                &catalog,
+                &[],
+                Shift::Arrival,
+                Trigger::Wake
+            ),
+            Decision::Execute
         );
         assert_eq!(
             decide(
                 "2026-12-24",
                 "08:40",
                 &plan,
-                &calendar,
+                &catalog,
                 &[],
                 Shift::Arrival,
                 Trigger::Startup
@@ -262,7 +373,7 @@ mod tests {
                 "2026-12-24",
                 "18:08",
                 &plan,
-                &calendar,
+                &catalog,
                 &[],
                 Shift::Departure,
                 Trigger::Timer
@@ -279,7 +390,7 @@ mod tests {
                 "2026-12-24",
                 "08:12",
                 &rest,
-                &calendar,
+                &catalog,
                 &[],
                 Shift::Arrival,
                 Trigger::Timer
@@ -288,10 +399,10 @@ mod tests {
         );
         assert_eq!(
             decide(
-                "2027-01-04",
+                "2028-01-04",
                 "08:12",
                 &plan,
-                &calendar,
+                &catalog,
                 &[],
                 Shift::Arrival,
                 Trigger::Timer
@@ -300,6 +411,130 @@ mod tests {
                 result: "skipped",
                 reason: "当年官方节假日数据尚未覆盖，未将未知日期当作已确认工作日"
             }
+        );
+    }
+
+    #[test]
+    fn manual_limits_follow_local_windows_without_using_plan_time() {
+        let plan = enabled_plan();
+        assert_eq!(
+            manual_limit("07:59", &plan, "2026-12-24", Shift::Arrival),
+            Some("未到上班时间")
+        );
+        assert_eq!(
+            manual_limit("08:00", &plan, "2026-12-24", Shift::Arrival),
+            None
+        );
+        assert_eq!(
+            manual_limit("08:12", &plan, "2026-12-24", Shift::Arrival),
+            None
+        );
+        assert_eq!(
+            manual_limit("08:30", &plan, "2026-12-24", Shift::Arrival),
+            Some("已错过打卡时间")
+        );
+        assert_eq!(
+            manual_limit("17:29", &plan, "2026-12-24", Shift::Departure),
+            Some("未到下班时间")
+        );
+        assert_eq!(
+            manual_limit("17:30", &plan, "2026-12-24", Shift::Departure),
+            None
+        );
+        assert_eq!(
+            card_status_on(
+                Shift::Arrival,
+                "2026-12-24",
+                "07:59",
+                &plan.times.arrival,
+                None
+            ),
+            "early"
+        );
+        assert_eq!(
+            card_status_on(
+                Shift::Arrival,
+                "2026-12-24",
+                "08:05",
+                &plan.times.arrival,
+                None
+            ),
+            "pending"
+        );
+        assert_eq!(
+            card_status_on(
+                Shift::Arrival,
+                "2026-12-24",
+                "08:30",
+                &plan.times.arrival,
+                None
+            ),
+            "missed"
+        );
+        assert_eq!(
+            card_status_on(
+                Shift::Departure,
+                "2026-12-24",
+                "17:29",
+                &plan.times.departure,
+                None
+            ),
+            "early"
+        );
+        assert_eq!(
+            card_status_on(
+                Shift::Departure,
+                "2026-12-24",
+                "17:30",
+                &plan.times.departure,
+                None
+            ),
+            "pending"
+        );
+        assert_eq!(
+            card_status_on(
+                Shift::Arrival,
+                "2026-12-24",
+                "08:40",
+                &plan.times.arrival,
+                Some("08:25")
+            ),
+            "completed"
+        );
+        assert_eq!(departure_window_start(Some(Season::Winter)), "17:30");
+        assert_eq!(departure_window_start(Some(Season::Summer)), "18:00");
+        assert_eq!(
+            window_bounds(Shift::Arrival, "2026-12-24"),
+            ("08:00", Some("08:30"))
+        );
+        let mut unset = Plan::default();
+        unset.times.arrival = TimeRule::Fixed { start: None };
+        assert_eq!(
+            manual_limit("08:12", &unset, "2026-12-24", Shift::Arrival),
+            Some("请先设置考勤计划")
+        );
+        assert_eq!(
+            decide(
+                "2026-12-24",
+                "08:26",
+                &Plan {
+                    enabled: true,
+                    ..Plan::default()
+                },
+                &calendar::builtin_catalog(),
+                &[],
+                Shift::Arrival,
+                Trigger::Startup
+            ),
+            Decision::Execute
+        );
+        assert_eq!(
+            planned_label(&TimeRule::Range {
+                start: "08:00".into(),
+                end: "08:20".into()
+            })
+            .as_deref(),
+            Some("08:00–08:20")
         );
     }
 }

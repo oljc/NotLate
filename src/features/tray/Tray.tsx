@@ -10,21 +10,26 @@ import {
   RotateCw,
   Search,
   Settings,
-  Unplug,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { Wordmark } from '@/components/Wordmark'
 import {
+  appSnapshot,
   attemptAttendance,
   type DesktopSnapshot,
+  desktopSnapshot,
   hidePanel,
   openPage,
   quitApp,
   refreshAttendance,
+  resizePanel,
+  type ServiceOutcome,
+  type ShiftCard,
+  savePlan,
 } from '@/lib/ipc'
 import { enter } from '@/lib/motion'
 import { cn } from '@/lib/utils'
@@ -40,6 +45,7 @@ interface TrayProps {
   enabled: boolean
   onEnabledChange: (enabled: boolean) => void
   onStatusChange: (status: TrayStatus) => void
+  onSnapshot?: (snapshot: DesktopSnapshot) => void
 }
 
 const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' })
@@ -73,8 +79,6 @@ function PreviewPanel(props: PanelProps) {
 
 function mainAction(status: CardStatus, name: string, rest: boolean) {
   switch (status) {
-    case 'offline':
-      return { text: '未接入考勤服务', icon: Unplug }
     case 'loading':
       return { text: '请先刷新考勤状态', icon: RefreshCw }
     case 'running':
@@ -89,9 +93,23 @@ function mainAction(status: CardStatus, name: string, rest: boolean) {
       return { text: `${name}已完成`, icon: Check }
     case 'success':
       return { text: `${name}打卡成功`, icon: Check }
+    case 'unset':
+    case 'early':
     case 'pending':
+    case 'missed':
       return { text: `${rest ? '手动' : ''}${name}打卡`, icon: Fingerprint }
   }
+}
+
+function liveCard(card: ShiftCard, busy: boolean) {
+  if (busy) {
+    return { status: 'running' as const, time: card.actual ?? card.planned ?? undefined }
+  }
+  if (card.status === 'completed') {
+    return { status: 'completed' as const, time: card.actual ?? undefined }
+  }
+  if (card.status === 'unset') return { status: 'unset' as const, time: undefined }
+  return { status: card.status, time: card.planned ?? undefined }
 }
 
 function Panel({
@@ -99,21 +117,37 @@ function Panel({
   enabled,
   onEnabledChange,
   onStatusChange,
+  onSnapshot,
   now,
   visible,
   sample,
 }: PanelProps & { sample?: Preview }) {
   const [error, setError] = useState('')
-  const [target, setTarget] = useState<'start' | 'end'>('start')
+  const [hint, setHint] = useState('')
+  const [picked, setPicked] = useState<'start' | 'end' | null>(null)
   const [busy, setBusy] = useState(false)
+  const panel = useRef<HTMLElement>(null)
+  const latestNow = useRef(now)
+  latestNow.current = now
   const reduced = useReducedMotion()
   const animate = visible && !reduced
   const automatic = sample ? enabled : snapshot.enabled
-  const selected = sample?.target ?? target
-  const status = sample?.cards[selected].status ?? 'offline'
+  const defaultTarget =
+    snapshot.arrivalCard.status === 'completed' && snapshot.departureCard.status !== 'completed'
+      ? 'end'
+      : 'start'
+  const selected = sample?.target ?? picked ?? defaultTarget
+  const live = liveCard(selected === 'start' ? snapshot.arrivalCard : snapshot.departureCard, busy)
+  const status = sample?.cards[selected].status ?? live.status
   const done = status === 'success' || status === 'completed'
   const needsRefresh = sample?.refreshFailed || sample?.loading
-  const action = mainAction(needsRefresh ? 'loading' : status, names[selected], !!sample?.rest)
+  const action = sample
+    ? mainAction(needsRefresh ? 'loading' : status, names[selected], !!sample.rest)
+    : busy
+      ? { text: `${names[selected]}打卡中`, icon: LoaderCircle }
+      : done
+        ? { text: `${names[selected]}已完成`, icon: Check }
+        : { text: `${names[selected]}打卡`, icon: Fingerprint }
   const ActionIcon = sample?.refreshing ? LoaderCircle : action.icon
   let trayStatus: TrayStatus = automatic ? 'normal' : 'paused'
   if (sample?.error || sample?.unknown) trayStatus = 'error'
@@ -133,17 +167,74 @@ function Panel({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const canAct = sample ? !sample.busy && !needsRefresh && !done : !busy
+  useLayoutEffect(() => {
+    const node = panel.current
+    if (!node || typeof ResizeObserver === 'undefined') return
+    let last = 0
+    let frame = 0
+    const sync = () => {
+      const height = Math.ceil(node.getBoundingClientRect().height)
+      if (height < 1 || Math.abs(height - last) < 1) return
+      last = height
+      void resizePanel(height).catch(() => undefined)
+    }
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(sync)
+    })
+    observer.observe(node)
+    sync()
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [])
+
+  const canAct = sample ? !sample.busy && !needsRefresh && !done : !busy && !done
   const refreshLabel = '刷新考勤状态'
 
-  async function run(task: () => Promise<{ message: string }>) {
+  useEffect(() => {
+    if (!visible) {
+      setPicked(null)
+      setHint('')
+    }
+  }, [visible])
+
+  useEffect(() => {
+    if (sample || !visible) return
+    const requestedAt = now
+    void desktopSnapshot()
+      .then(next => {
+        if (requestedAt === latestNow.current) onSnapshot?.(next)
+      })
+      .catch(() => undefined)
+  }, [now, visible, sample, onSnapshot])
+
+  useEffect(() => {
+    if (!hint) return
+    const timer = window.setTimeout(() => setHint(''), 2400)
+    return () => window.clearTimeout(timer)
+  }, [hint])
+
+  async function run(task: () => Promise<ServiceOutcome>) {
     if (busy) return
     setBusy(true)
     setError('')
+    setHint('')
     try {
-      setError((await task()).message)
+      const outcome = await task()
+      if (outcome.code === 'LOCAL_LIMIT') setHint(outcome.message)
+      else if (
+        !outcome.verified ||
+        outcome.code === 'ATTENDANCE_UNKNOWN' ||
+        outcome.code === 'ATTENDANCE_BLOCKED'
+      ) {
+        setError(outcome.message)
+      }
+      const next = await desktopSnapshot().catch(() => undefined)
+      if (next) onSnapshot?.(next)
     } catch {
-      setError('企业服务请求没有完成，未提交考勤。')
+      setError('本次操作没有完成，请稍后重试。')
     } finally {
       setBusy(false)
     }
@@ -167,8 +258,9 @@ function Panel({
 
   return (
     <motion.main
-      {...enter(!animate, 0.36)}
-      className="flex h-screen flex-col gap-3 overflow-y-auto p-4 [&>*]:shrink-0"
+      ref={panel}
+      {...enter(!animate, 0.22)}
+      className="flex flex-col gap-3 px-5 py-4 [&>*]:shrink-0"
     >
       <header className="grid gap-2">
         <div className="flex h-8 items-center gap-2">
@@ -215,56 +307,80 @@ function Panel({
               {sample.refreshFailed ? '缓存' : '同步'} {time.format(sample.syncedAt)}
             </span>
           )}
+          {!sample && snapshot.syncedAt && (
+            <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+              同步 {time.format(new Date(snapshot.syncedAt))}
+            </span>
+          )}
           {!sample && !snapshot.calendarCovered && (
             <span className="ml-auto text-[11px] text-warning">节假日未覆盖</span>
           )}
         </div>
       </header>
       <section aria-label="今日考勤" className="grid grid-cols-2 gap-2">
-        {(['start', 'end'] as const).map(key => (
-          <TrayCard
-            key={key}
-            name={names[key]}
-            status={sample?.cards[key].status ?? 'offline'}
-            time={sample?.cards[key].time}
-            selected={!sample?.loading && selected === key}
-            disabled={sample ? sample.busy || sample.loading : busy}
-            animate={animate}
-            onSelect={() => {
-              if (sample) sample.select(key)
-              else setTarget(key)
-            }}
-          />
-        ))}
+        {(['start', 'end'] as const).map(key => {
+          const card = liveCard(
+            key === 'start' ? snapshot.arrivalCard : snapshot.departureCard,
+            busy && selected === key,
+          )
+          return (
+            <TrayCard
+              key={key}
+              name={names[key]}
+              status={sample?.cards[key].status ?? card.status}
+              time={sample?.cards[key].time ?? card.time}
+              selected={!sample?.loading && selected === key}
+              disabled={sample ? sample.busy || sample.loading : busy}
+              animate={animate}
+              onSelect={() => {
+                setHint('')
+                setError('')
+                if (sample) sample.select(key)
+                else setPicked(key)
+              }}
+            />
+          )
+        })}
       </section>
-      <Button
-        disabled={!canAct}
-        aria-busy={sample ? !!sample.busy : busy}
-        aria-live="polite"
-        onClick={() => {
-          if (sample) sample.execute()
-          else void run(() => attemptAttendance(selected === 'start' ? 'arrival' : 'departure'))
-        }}
-        className={cn(
-          'w-full rounded-lg disabled:opacity-100',
-          !canAct && !sample?.busy && 'bg-control text-muted-foreground',
-          done && !needsRefresh && !sample?.busy && 'bg-success/10 text-success',
-        )}
-      >
-        <motion.span
-          key={sample?.refreshing ? 'refresh' : action.text}
-          className="inline-flex items-center gap-2"
-          initial={animate ? { y: 3, opacity: 0 } : false}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ duration: done ? 0.4 : 0.17 }}
+      <div className="relative">
+        <Button
+          disabled={!canAct}
+          aria-busy={sample ? !!sample.busy : busy}
+          aria-live="polite"
+          onClick={() => {
+            if (sample) sample.execute()
+            else void run(() => attemptAttendance(selected === 'start' ? 'arrival' : 'departure'))
+          }}
+          className={cn(
+            'w-full rounded-[10px] disabled:opacity-100',
+            !canAct && !sample?.busy && 'bg-control text-muted-foreground',
+            done && !needsRefresh && !sample?.busy && 'bg-success/10 text-success',
+          )}
         >
-          <ActionIcon
-            aria-hidden
-            className={cn((sample?.busy || busy) && animate && 'motion-safe:animate-spin')}
-          />
-          {sample?.refreshing ? '正在刷新' : busy ? '正在核对接入条件' : action.text}
-        </motion.span>
-      </Button>
+          <motion.span
+            key={sample?.refreshing ? 'refresh' : action.text}
+            className="inline-flex items-center gap-2"
+            initial={animate ? { y: 3, opacity: 0 } : false}
+            animate={{ y: 0, opacity: 1 }}
+            transition={{ duration: done ? 0.4 : 0.17 }}
+          >
+            <ActionIcon
+              aria-hidden
+              className={cn((sample?.busy || busy) && animate && 'motion-safe:animate-spin')}
+            />
+            {sample?.refreshing ? '正在刷新' : action.text}
+          </motion.span>
+        </Button>
+        <p
+          className={cn(
+            'pointer-events-none absolute inset-x-0 top-full z-10 pt-0.5 text-center text-xs leading-4',
+            hint ? 'text-muted-foreground' : 'text-transparent',
+          )}
+          aria-live="polite"
+        >
+          {hint}
+        </p>
+      </div>
       <section className="surface flex min-h-16 items-center gap-3 px-3 py-2">
         <TimeOrbit
           state={sample?.unknown && orbit === 'error' ? 'unknown' : orbit}
@@ -280,9 +396,22 @@ function Panel({
           <label htmlFor="tray-automatic">自动执行</label>
           <Switch
             id="tray-automatic"
-            disabled={!sample}
             checked={automatic}
-            onCheckedChange={onEnabledChange}
+            onCheckedChange={value => {
+              if (sample) {
+                setError('')
+                onEnabledChange(value)
+                return
+              }
+              if (value && !snapshot.verified) {
+                setError('请先完成登录验证。')
+                return
+              }
+              setError('')
+              void appSnapshot()
+                .then(current => savePlan({ ...current.plan, enabled: value }))
+                .catch(() => setError(value ? '请先完成登录验证。' : '无法更新自动执行。'))
+            }}
           />
         </div>
       </section>
@@ -294,7 +423,7 @@ function Panel({
           {error && <p className="text-destructive">{error}</p>}
         </div>
       )}
-      <footer className="mt-auto flex items-center justify-between px-3">
+      <footer className="flex items-center justify-between px-3">
         {entries.map(({ name, icon: Icon, open }) => (
           <Tip key={name} label={name}>
             <button

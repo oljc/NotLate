@@ -19,13 +19,14 @@ pub(crate) fn next_run(
     now_time: &str,
     plan: &Plan,
     calendar: &BTreeMap<String, DayMark>,
+    years: &[i32],
 ) -> Option<NextRun> {
     if !plan.enabled {
         return None;
     }
     for offset in 0..16 {
         let date = add_days(today, offset)?;
-        if !calendar::year_covered(&date) && !plan.overrides.contains_key(&date) {
+        if !calendar::year_covered(&date, years) && !plan.overrides.contains_key(&date) {
             continue;
         }
         if !calendar::is_workday(&date, plan, calendar) {
@@ -161,24 +162,30 @@ mod tests {
 
     #[test]
     fn skips_disabled_plans_and_rest_days_without_inventing_default_times() {
-        let calendar = calendar::official();
+        let catalog = calendar::builtin_catalog();
+        let calendar = catalog.marks();
         let mut plan = Plan::default();
-        assert!(next_run("2026-12-24", "09:00", &plan, &calendar).is_none());
+        assert!(next_run("2026-12-24", "09:00", &plan, &calendar, &catalog.years).is_none());
         plan.enabled = true;
-        assert!(next_run("2026-12-24", "09:00", &plan, &calendar).is_none());
+        plan.times.arrival = TimeRule::Fixed { start: None };
+        plan.times.departure = TimeRule::Fixed { start: None };
+        assert!(next_run("2026-12-24", "09:00", &plan, &calendar, &catalog.years).is_none());
         plan.times.arrival = TimeRule::Fixed {
             start: Some("08:12".into()),
         };
         plan.times.departure = TimeRule::Fixed {
             start: Some("18:08".into()),
         };
-        let next = next_run("2026-12-24", "09:00", &plan, &calendar).unwrap();
+        let next = next_run("2026-12-24", "09:00", &plan, &calendar, &catalog.years).unwrap();
         assert_eq!(next.shift, "departure");
         assert_eq!(next.time, "18:08");
         plan.overrides.insert("2026-12-24".into(), Override::Rest);
-        let next = next_run("2026-12-24", "09:00", &plan, &calendar).unwrap();
+        let next = next_run("2026-12-24", "09:00", &plan, &calendar, &catalog.years).unwrap();
         assert_eq!(next.date, "2026-12-25");
         assert_eq!(next.shift, "arrival");
-        assert!(next_run("2027-01-04", "07:00", &plan, &calendar).is_none());
+        let next = next_run("2027-01-04", "07:00", &plan, &calendar, &catalog.years).unwrap();
+        assert_eq!(next.date, "2027-01-04");
+        assert_eq!(next.shift, "arrival");
+        assert!(next_run("2028-01-04", "07:00", &plan, &calendar, &catalog.years).is_none());
     }
 }

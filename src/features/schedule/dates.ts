@@ -1,5 +1,5 @@
-import type { Plan } from './model'
-import { digits } from './time'
+import type { Override, Plan, Times } from './model'
+import { digits, ruleLabel } from './time'
 
 export const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
 export const DAY_LABEL = {
@@ -48,11 +48,64 @@ export function moveMonth(month: string, offset: number): string {
 export function monthGrid(month: string): string[] {
   const first = `${month}-01`
   const leading = weekday(first)
-  return Array.from({ length: 42 }, (_, index) => addDays(first, index - leading))
+  const last = utc(`${month}-01`)
+  last.setUTCMonth(last.getUTCMonth() + 1, 0)
+  const days = leading + last.getUTCDate()
+  const weeks = Math.ceil(days / 7)
+  return Array.from({ length: weeks * 7 }, (_, index) => addDays(first, index - leading))
 }
 
 export function dayType(date: string, calendar: Plan['calendar']) {
-  return calendar[date] ?? (weekday(date) < 5 ? 'work' : 'rest')
+  return calendar[date]?.mark ?? (weekday(date) < 5 ? 'work' : 'rest')
+}
+
+export function holidayName(date: string, calendar: Plan['calendar']) {
+  const entry = calendar[date]
+  return entry?.mark === 'holiday' ? entry.name : ''
+}
+
+export type DayKind = 'work' | 'rest' | 'holiday' | 'makeup' | 'custom'
+
+export function effectiveKind(date: string, plan: Plan): DayKind {
+  const override = plan.overrides[date]
+  if (override) return 'custom'
+  return dayType(date, plan.calendar)
+}
+
+export function effectiveTimes(date: string, plan: Plan): Times {
+  const override = plan.overrides[date]
+  return override?.kind === 'custom' ? override.times : plan.times
+}
+
+export function isRestDay(date: string, plan: Plan): boolean {
+  const override = plan.overrides[date]
+  if (override?.kind === 'rest') return true
+  if (override) return false
+  const kind = dayType(date, plan.calendar)
+  return kind === 'rest' || kind === 'holiday'
+}
+
+export function planSummary(date: string, plan: Plan): { primary: string; secondary: string } {
+  if (isRestDay(date, plan)) {
+    const name = holidayName(date, plan.calendar)
+    if (name) return { primary: name, secondary: '' }
+    if (plan.overrides[date]?.kind === 'rest' || plan.overrides[date]?.kind === 'custom')
+      return { primary: '休息', secondary: '' }
+    return { primary: '', secondary: '' }
+  }
+  const times = effectiveTimes(date, plan)
+  const arrival = ruleLabel(times.arrival)
+  const departure = ruleLabel(times.departure)
+  if (times.arrival.mode === 'range' || times.departure.mode === 'range') {
+    return { primary: arrival, secondary: departure }
+  }
+  return { primary: `${arrival}–${departure}`, secondary: '' }
+}
+
+export function overrideMode(override: Override | undefined): 'default' | 'rest' | 'custom' {
+  if (!override) return 'default'
+  if (override.kind === 'rest') return 'rest'
+  return 'custom'
 }
 
 export function navigationDate(date: string, key: string, shift: boolean): string | null {

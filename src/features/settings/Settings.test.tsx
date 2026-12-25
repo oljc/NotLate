@@ -1,11 +1,28 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { type ComponentProps, useState } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { type DesktopSnapshot, openDestination, setTheme, verifyLogin } from '@/lib/ipc'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import {
+  type DesktopSnapshot,
+  dataLocation,
+  openDestination,
+  revealPassword,
+  setTheme,
+  verifyLogin,
+} from '@/lib/ipc'
 import { defaultPreferences, type Preferences } from './model'
 import Settings from './Settings'
 
-vi.mock('@/lib/ipc', () => ({ setTheme: vi.fn(), openDestination: vi.fn(), verifyLogin: vi.fn() }))
+vi.mock('@/lib/ipc', () => ({
+  setTheme: vi.fn(),
+  openDestination: vi.fn(),
+  verifyLogin: vi.fn(),
+  revealPassword: vi.fn(),
+  dataLocation: vi.fn(),
+  openDataDir: vi.fn(),
+  chooseDataDir: vi.fn(),
+  resetDataDir: vi.fn(),
+}))
 
 const snapshot: DesktopSnapshot = {
   page: 'settings',
@@ -18,6 +35,12 @@ const snapshot: DesktopSnapshot = {
   next: null,
   dayKind: 'work',
   calendarCovered: true,
+  verified: false,
+  arrival: null,
+  departure: null,
+  syncedAt: null,
+  arrivalCard: { planned: null, actual: null, status: 'unset' },
+  departureCard: { planned: null, actual: null, status: 'unset' },
 }
 const button = (name: string) => screen.getByRole('button', { name })
 const change = (label: string, value: string) =>
@@ -48,11 +71,21 @@ function setup(options: Partial<ComponentProps<typeof Settings>> = {}) {
     snapshot,
     ...options,
   }
-  const view = render(<Page {...props} />)
+  const view = render(
+    <TooltipProvider>
+      <Page {...props} />
+    </TooltipProvider>,
+  )
   return { ...props, ...view }
 }
 
 beforeEach(() => {
+  vi.mocked(dataLocation).mockResolvedValue({
+    path: '/tmp/notlate',
+    isDefault: true,
+    available: true,
+  })
+  vi.mocked(revealPassword).mockResolvedValue('saved-secret')
   vi.stubGlobal('fetch', vi.fn())
   vi.stubGlobal('matchMedia', () => ({
     matches: false,
@@ -79,8 +112,10 @@ it('真实态保存地址、账号和密码，验证登录按企业页面流程�
     code: 'PAGE_OBSERVED',
     message: '登录未完成，仍停留在登录页',
     page: 'casLogin',
+    arrival: null,
+    departure: null,
   })
-  expect(screen.getByText(/不会提交考勤/)).toBeDefined()
+  expect(screen.queryByText(/传输安全/)).toBeNull()
   expect(screen.getByText('未验证')).toBeDefined()
   expect(screen.getByDisplayValue('demo')).toBeDefined()
   expect(screen.getByLabelText('密码').matches(':disabled')).toBe(false)
@@ -94,8 +129,12 @@ it('真实态保存地址、账号和密码，验证登录按企业页面流程�
   fireEvent.blur(screen.getByLabelText('密码'))
   expect(onChange).toHaveBeenCalled()
   expect(JSON.stringify(vi.mocked(onChange).mock.calls)).toContain('local-only')
+  const password = screen.getByLabelText<HTMLInputElement>('密码')
+  fireEvent.change(password, { target: { value: 'visible-check' } })
+  fireEvent.mouseDown(screen.getByRole('button', { name: '显示密码' }))
   fireEvent.click(screen.getByRole('button', { name: '显示密码' }))
-  expect(screen.getByLabelText<HTMLInputElement>('密码').type).toBe('text')
+  expect(password.type).toBe('text')
+  expect(password.value).toBe('visible-check')
   expect(fetch).not.toHaveBeenCalled()
 })
 
@@ -205,7 +244,7 @@ it('预览偏好按默认值展示并独立更新，不触发系统操作', () =
 
 it('确认区默认聚焦取消，Esc 归还焦点、移出取消、仅展开一项，清空后不可重复操作', () => {
   const { onClear, onReset } = setup()
-  const clear = button('清空本地记录')
+  const clear = button('清空执行记录')
   fireEvent.click(clear)
   expect(document.activeElement).toBe(button('取消'))
   fireEvent.keyDown(button('取消'), { key: 'Escape' })

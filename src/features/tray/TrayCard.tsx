@@ -3,7 +3,7 @@ import {
   CircleCheck,
   CircleDashed,
   CircleHelp,
-  CircleMinus,
+  Clock3,
   LoaderCircle,
   TriangleAlert,
 } from 'lucide-react'
@@ -11,8 +11,10 @@ import { motion } from 'motion/react'
 import { cn } from '@/lib/utils'
 
 const states = {
-  offline: { text: '未接入', icon: CircleMinus, color: 'text-muted-foreground' },
+  unset: { text: '未设置', icon: CircleDashed, color: 'text-muted-foreground' },
+  early: { text: '未到时间', icon: Clock3, color: 'text-muted-foreground' },
   pending: { text: '待打卡', icon: CircleDashed, color: 'text-muted-foreground' },
+  missed: { text: '已错过', icon: CircleHelp, color: 'text-muted-foreground' },
   loading: { text: '待同步', icon: CircleDashed, color: 'text-muted-foreground' },
   running: { text: '执行中', icon: LoaderCircle, color: 'text-primary-text' },
   verifying: { text: '核验中', icon: LoaderCircle, color: 'text-primary-text' },
@@ -38,6 +40,7 @@ export function TrayCard({ name, status, time, selected, disabled, animate, onSe
   const { text, icon: Icon, color } = states[status]
   const interactive = animate && !disabled
   const success = status === 'success' || status === 'completed'
+  const range = !!time?.includes('–')
 
   return (
     <motion.button
@@ -80,11 +83,12 @@ export function TrayCard({ name, status, time, selected, disabled, animate, onSe
         <span
           aria-hidden={!time}
           className={cn(
-            'text-[28px] font-semibold leading-8 tracking-tight tabular-nums',
+            'font-semibold tracking-tight tabular-nums',
+            range ? 'text-[18px] leading-8' : 'text-[28px] leading-8',
             !time && 'text-muted-foreground/70',
           )}
         >
-          {time ?? '--:--'}
+          {time ?? (status === 'unset' ? '未设置' : '--:--')}
         </span>
       )}
       <motion.span

@@ -21,6 +21,12 @@ const snapshot: DesktopSnapshot = {
   next: null,
   dayKind: 'work',
   calendarCovered: true,
+  verified: false,
+  arrival: null,
+  departure: null,
+  syncedAt: null,
+  arrivalCard: { planned: null, actual: null, status: 'unset' },
+  departureCard: { planned: null, actual: null, status: 'unset' },
 }
 const ipc = vi.mocked(invoke)
 const report = vi.fn()
@@ -53,6 +59,7 @@ beforeEach(() => {
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   }))
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   ipc.mockResolvedValue(undefined)
 })
 
@@ -70,7 +77,37 @@ it('非开发环境即使传入预览开关也不启用样例', () => {
   vi.stubEnv('DEV', false)
   render(<Panel />)
   expect(screen.queryByText(/预览|08:12|18:08/)).toBeNull()
-  expect(button('未接入考勤服务').disabled).toBe(false)
+  expect(button('上班打卡').disabled).toBe(false)
+})
+
+it('上班已完成且下班未完成时默认选中下班，切换卡片不请求网络', () => {
+  render(
+    <TooltipProvider>
+      <Tray
+        snapshot={{
+          ...snapshot,
+          verified: true,
+          arrival: '08:25',
+          arrivalCard: { planned: '08:25', actual: '08:25', status: 'completed' },
+          departureCard: { planned: '17:30', actual: null, status: 'early' },
+        }}
+        preview={false}
+        enabled={false}
+        onEnabledChange={() => undefined}
+        onStatusChange={report}
+      />
+    </TooltipProvider>,
+  )
+  expect(
+    screen.getByRole('button', { name: '上班 08:25 已完成' }).getAttribute('aria-pressed'),
+  ).toBe('false')
+  expect(
+    screen.getByRole('button', { name: '下班 17:30 未到时间' }).getAttribute('aria-pressed'),
+  ).toBe('true')
+  expect(button('下班打卡').disabled).toBe(false)
+  fireEvent.click(button(/上班/))
+  expect(button('上班已完成').disabled).toBe(true)
+  expect(ipc.mock.calls.filter(([command]) => command === 'attempt_attendance')).toEqual([])
 })
 
 it('正式态不显示样例或推断日类型，刷新和打卡只做登录与只读检查', async () => {
@@ -82,29 +119,35 @@ it('正式态不显示样例或推断日类型，刷新和打卡只做登录与�
     name: '自动执行',
     checked: false,
   })
-  expect(automatic.disabled).toBe(true)
+  expect(automatic.disabled).toBe(false)
   fireEvent.click(automatic)
+  expect(screen.getByText('请先完成登录验证。')).toBeDefined()
   ipc.mockResolvedValue({
     verified: false,
     submitted: false,
     webviewCreated: true,
-    code: 'PAGE_OBSERVED',
-    message: '登录未完成，仍停留在登录页',
-    page: 'casLogin',
+    code: 'PAGE_UNAVAILABLE',
+    message: '请先完成登录验证',
+    page: null,
+    arrival: null,
+    departure: null,
   })
   fireEvent.click(button('刷新考勤状态'))
-  expect(await screen.findByText('登录未完成，仍停留在登录页')).toBeDefined()
+  expect(await screen.findByText('请先完成登录验证')).toBeDefined()
   fireEvent.click(button(/下班/))
+  expect(button('下班打卡').disabled).toBe(false)
   ipc.mockResolvedValue({
-    verified: false,
+    verified: true,
     submitted: false,
-    webviewCreated: true,
-    code: 'PAGE_OBSERVED',
-    message: '已登录并完成只读检查，未提交考勤',
-    page: 'casLogin',
+    webviewCreated: false,
+    code: 'LOCAL_LIMIT',
+    message: '请先设置考勤计划',
+    page: null,
+    arrival: null,
+    departure: null,
   })
-  fireEvent.click(button('未接入考勤服务'))
-  expect(await screen.findByText('已登录并完成只读检查，未提交考勤')).toBeDefined()
+  fireEvent.click(button('下班打卡'))
+  expect(await screen.findByText('请先设置考勤计划')).toBeDefined()
   for (const name of ['考勤计划', '执行记录', '应用设置', '退出 NotLate']) {
     fireEvent.click(button(name))
   }
@@ -112,9 +155,12 @@ it('正式态不显示样例或推断日类型，刷新和打卡只做登录与�
   fireEvent.keyDown(window, { key: 'Escape' })
   view.unmount()
   fireEvent.keyDown(window, { key: 'Escape' })
-  expect(ipc.mock.calls).toEqual([
+  expect(ipc.mock.calls.filter(([command]) => command !== 'resize_panel')).toEqual([
+    ['desktop_snapshot'],
     ['refresh_attendance'],
+    ['desktop_snapshot'],
     ['attempt_attendance', { shift: 'departure' }],
+    ['desktop_snapshot'],
     ['open_page', { page: 'schedule' }],
     ['open_page', { page: 'records' }],
     ['open_page', { page: 'settings' }],
@@ -126,10 +172,10 @@ it('正式态不显示样例或推断日类型，刷新和打卡只做登录与�
 it('选择卡片不执行，运行中禁止重复操作，关闭自动执行不会中断手动样例', () => {
   render(<Panel />)
   expect(report).toHaveBeenLastCalledWith('normal')
-  expect(button(/下班 待打卡/).getAttribute('aria-pressed')).toBe('true')
+  expect(button(/下班 18:08 待打卡/).getAttribute('aria-pressed')).toBe('true')
   fireEvent.click(button(/上班 08:12/))
   expect(button('上班已完成').disabled).toBe(true)
-  fireEvent.click(button(/下班 待打卡/))
+  fireEvent.click(button(/下班 18:08 待打卡/))
   fireEvent.click(button('下班打卡'))
   expect(report).toHaveBeenLastCalledWith('running')
   expect(button(/下班 执行中/).disabled).toBe(true)

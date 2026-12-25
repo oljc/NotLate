@@ -6,6 +6,7 @@ mod desktop;
 mod enterprise;
 mod log;
 mod ocr;
+mod paths;
 mod records;
 mod scheduler;
 mod state;
@@ -13,7 +14,7 @@ mod storage;
 mod system;
 
 use desktop::Action;
-use tauri::{Emitter, Manager, RunEvent};
+use tauri::{Manager, RunEvent};
 
 pub fn run() -> tauri::Result<()> {
     let silent = std::env::args_os().any(|arg| arg == "--silent");
@@ -44,6 +45,12 @@ pub fn run() -> tauri::Result<()> {
             commands::preview_tray_status,
             commands::hide_panel,
             commands::quit_app,
+            commands::resize_panel,
+            commands::reveal_password,
+            commands::data_location,
+            commands::open_data_dir,
+            commands::choose_data_dir,
+            commands::reset_data_dir,
         ])
         .setup(move |app| {
             let state = state::AppState::load_in(
@@ -57,12 +64,20 @@ pub fn run() -> tauri::Result<()> {
             if !silent {
                 desktop::request(app.handle(), Action::Activate);
             }
-            if let Ok(snapshot) = app
+            if app
                 .state::<state::AppState>()
-                .run_due(attendance::Trigger::Startup)
+                .snapshot()
+                .ok()
+                .is_some_and(|snapshot| snapshot.enabled)
+                && !app.state::<state::AppState>().is_busy()
             {
-                let _ = app.emit("state-changed", snapshot);
+                let _ = desktop::TrayStatus::Running.apply(app.handle());
             }
+            let startup = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = commands::execute_due(&startup, attendance::Trigger::Startup).await;
+            });
+            let _ = desktop::sync_status(app.handle());
             start_schedule_clock(app.handle().clone());
             Ok(())
         })
@@ -93,9 +108,17 @@ fn start_schedule_clock(app: tauri::AppHandle) {
             } else {
                 attendance::Trigger::Timer
             };
-            if let Ok(snapshot) = app.state::<state::AppState>().run_due(trigger) {
-                let _ = app.emit("state-changed", snapshot);
+            if app
+                .state::<state::AppState>()
+                .snapshot()
+                .ok()
+                .is_some_and(|snapshot| snapshot.enabled)
+                && !app.state::<state::AppState>().is_busy()
+            {
+                let _ = desktop::TrayStatus::Running.apply(&app);
             }
+            let _ = commands::execute_due(&app, trigger).await;
+            let _ = desktop::sync_status(&app);
         }
     });
 }

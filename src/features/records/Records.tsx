@@ -1,66 +1,102 @@
 import {
+  AlarmClock,
+  CircleAlert,
   CircleCheck,
   CircleDashed,
   CircleHelp,
   CircleMinus,
   CircleX,
+  Clock,
   ClockAlert,
   History,
   ListFilter,
   Moon,
+  MousePointer2,
+  Power,
   Sparkles,
-  Sun,
+  Sunrise,
 } from 'lucide-react'
-import { motion, useReducedMotion } from 'motion/react'
+import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import { EmptyState } from '@/components/EmptyState'
-import { enter, glide } from '@/lib/motion'
+import { glide } from '@/lib/motion'
 import { cn } from '@/lib/utils'
-import { activity, dayLabel, type ExecutionRecord, type Filter } from './model'
+import { activity, dayHeading, type ExecutionRecord, type Filter, type Result } from './model'
 
 const filters = [
-  ['all', '全部', 'text-primary-text'],
-  ['success', '成功', 'text-success'],
-  ['skipped', '跳过', 'text-muted-foreground'],
-  ['exception', '异常', 'text-destructive'],
+  ['all', '全部', ListFilter, 'text-muted-foreground'],
+  ['success', '成功', CircleCheck, 'text-success'],
+  ['skipped', '跳过', CircleMinus, 'text-muted-foreground'],
+  ['exception', '异常', CircleAlert, 'text-destructive'],
 ] as const
-const triggers = { manual: '手动操作', timer: '定时触发', startup: '应用启动', wake: '系统唤醒' }
-const results = {
+
+const triggers = {
+  manual: ['手动操作', MousePointer2],
+  timer: ['定时触发', Clock],
+  startup: ['启动检查', Power],
+  wake: ['唤醒检查', AlarmClock],
+} as const
+
+const results: Record<Result, readonly [typeof CircleCheck, string, string]> = {
   success: [CircleCheck, '成功', 'text-success'],
   skipped: [CircleMinus, '跳过', 'text-muted-foreground'],
   running: [CircleDashed, '执行中', 'text-primary-text'],
   missed: [ClockAlert, '已错过', 'text-warning'],
   failed: [CircleX, '失败', 'text-destructive'],
   unknown: [CircleHelp, '待核验', 'text-muted-foreground'],
-} as const
+}
+
+function reasonClass(result: Result): string {
+  if (result === 'failed') return 'text-destructive/80'
+  if (result === 'missed') return 'text-warning/85'
+  return 'text-muted-foreground'
+}
 
 function Row({ item }: { item: ExecutionRecord }) {
   const [Status, label, color] = results[item.result]
   const arrival = item.shift === 'arrival'
-  const Shift = arrival ? Sun : Moon
+  const Shift = arrival ? Sunrise : Moon
+  const [trigger, Trigger] = triggers[item.trigger]
   return (
-    <li className="grid min-h-[52px] grid-cols-[auto_1fr_auto_auto] items-center gap-x-3 rounded-lg px-2 py-2 transition-colors hover:bg-foreground/4">
-      <span className="grid size-8 place-items-center rounded-lg bg-control">
-        <Shift size={16} aria-hidden />
-      </span>
-      <div className="flex flex-wrap items-center gap-x-3">
-        <span className="font-medium">{arrival ? '上班' : '下班'}</span>
-        <span className="text-xs text-muted-foreground">{triggers[item.trigger]}</span>
-      </div>
-      <time dateTime={item.executedAt} className="tabular-nums">
-        {item.executedAt.slice(11, 19)}
-      </time>
+    <div className="flex items-start gap-2.5">
       <span
-        className={cn('flex w-[72px] items-center justify-end gap-1.5 text-xs font-medium', color)}
+        className={cn(
+          'grid size-8 shrink-0 place-items-center rounded-lg',
+          arrival
+            ? 'bg-warning/12 text-warning'
+            : 'bg-[rgb(91_106_191_/_12%)] text-[rgb(91_106_191)] dark:bg-[rgb(139_150_220_/_16%)] dark:text-[rgb(168_176_230)]',
+        )}
       >
-        <Status size={14} aria-hidden />
-        {label}
+        <Shift size={18} aria-hidden />
       </span>
-      {item.reason && (
-        <p className="col-span-3 col-start-2 pb-1 text-xs leading-5 text-muted-foreground">
-          {item.reason}
+      <div className="min-w-0 flex-1">
+        <p className="text-[14px] leading-[18px] font-medium">
+          {arrival ? '上班打卡' : '下班打卡'}
         </p>
-      )}
-    </li>
+        <p className="mt-0.5 flex items-center gap-1 text-[12px] leading-4 text-muted-foreground">
+          <Trigger size={12} aria-hidden />
+          {trigger}
+        </p>
+        {item.reason && (
+          <p className={cn('mt-0.5 text-[12px] leading-4 break-words', reasonClass(item.result))}>
+            {item.reason}
+          </p>
+        )}
+      </div>
+      <div className="shrink-0 text-right">
+        <time
+          dateTime={item.executedAt}
+          className="block text-[14px] leading-[18px] font-medium tabular-nums"
+        >
+          {item.executedAt.slice(11, 19)}
+        </time>
+        <span
+          className={cn('mt-0.5 flex items-center justify-end gap-1 text-[12px] leading-4', color)}
+        >
+          <Status size={12} aria-hidden />
+          {label}
+        </span>
+      </div>
+    </div>
   )
 }
 
@@ -76,50 +112,91 @@ export default function Records({ records, filter, onFilter, cleared }: RecordsP
   const reduced = useReducedMotion()
   const now = new Date()
   return (
-    <div className="stack">
-      <fieldset aria-label="按执行结果筛选" className="surface grid grid-cols-4 gap-1 p-2">
-        {filters.map(([key, label, color]) => (
-          <motion.button
-            type="button"
-            key={key}
-            aria-pressed={filter === key}
-            onClick={() => onFilter(key)}
-            whileTap={reduced ? {} : { scale: 0.97 }}
-            className="relative isolate flex flex-col items-center gap-0.5 rounded-lg py-2 transition-colors hover:bg-foreground/4"
-          >
-            {filter === key && (
-              <motion.span
-                layoutId="record-filter"
-                transition={glide}
-                className="absolute inset-0 -z-10 rounded-lg bg-primary/9"
-              />
-            )}
-            <span className={cn('text-[28px] leading-9 font-semibold tabular-nums', color)}>
-              {counts[key]}
-            </span>
-            <span className="text-xs">{label}</span>
-          </motion.button>
-        ))}
-      </fieldset>
-      {days.length > 0 ? (
-        <motion.div {...enter(reduced, 0.25)} key={filter} className="stack">
-          {days.map(([date, items]) => (
-            <section key={date}>
-              <h2 className="sticky top-0 z-10 mb-1 bg-[var(--canvas)] px-1 py-1.5 text-xs font-medium text-muted-foreground">
-                {dayLabel(date, now)}
-              </h2>
-              <ul className="surface p-3">
-                {items.map(item => (
-                  <Row item={item} key={item.id} />
-                ))}
-              </ul>
-            </section>
+    <LayoutGroup>
+      <div className="flex min-w-0 flex-col gap-4">
+        <fieldset
+          aria-label="按执行结果筛选"
+          className="grid h-[42px] min-w-0 grid-cols-4 gap-0 rounded-[12px] bg-control p-1"
+        >
+          {filters.map(([key, label, Icon, color]) => (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={filter === key}
+              onClick={() => onFilter(key)}
+              className={cn(
+                'relative isolate flex h-[34px] items-center justify-center gap-1.5 rounded-lg px-1.5 transition-colors duration-150',
+                'hover:bg-foreground/5 active:bg-foreground/8',
+                'focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-primary-text',
+                filter === key ? 'font-medium text-foreground' : 'text-muted-foreground',
+              )}
+            >
+              {filter === key && (
+                <motion.span
+                  layoutId="record-filter"
+                  transition={reduced ? { duration: 0 } : glide}
+                  className="absolute inset-0 -z-10 rounded-lg bg-elevated shadow-xs"
+                />
+              )}
+              <Icon size={14} className={color} aria-hidden />
+              <span className="text-[13px] leading-none">{label}</span>
+              <span className="text-[12px] leading-none tabular-nums">{counts[key]}</span>
+            </button>
           ))}
-        </motion.div>
-      ) : (
-        <RecordEmpty filtered={records.length > 0} cleared={cleared} />
-      )}
-    </div>
+        </fieldset>
+        {days.length > 0 ? (
+          <div className="flex flex-col gap-4">
+            {days.map(([date, items]) => {
+              const heading = dayHeading(date, now)
+              return (
+                <motion.section
+                  key={date}
+                  layout={!reduced}
+                  initial={false}
+                  transition={{ duration: reduced ? 0 : 0.18 }}
+                >
+                  <h2 className="mb-2 flex items-baseline justify-between gap-3 px-0.5">
+                    <span className="flex min-w-0 items-baseline gap-2">
+                      <span className="text-[13px] font-medium text-foreground">
+                        {heading.primary}
+                      </span>
+                      <span className="truncate text-[12px] text-muted-foreground">
+                        {heading.secondary}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[12px] text-muted-foreground tabular-nums">
+                      {items.length}
+                    </span>
+                  </h2>
+                  <ul className="surface m-0 list-none rounded-[12px] p-3">
+                    {items.map((item, index) => (
+                      <motion.li
+                        key={item.id}
+                        layout={!reduced}
+                        initial={false}
+                        className="list-none"
+                      >
+                        <Row item={item} />
+                        {index < items.length - 1 && (
+                          <div
+                            aria-hidden
+                            className="mt-3 mb-3 ml-[42px] h-px bg-foreground/8 dark:bg-foreground/12"
+                          />
+                        )}
+                      </motion.li>
+                    ))}
+                  </ul>
+                </motion.section>
+              )
+            })}
+          </div>
+        ) : (
+          <div className="flex min-h-[280px] items-center justify-center">
+            <RecordEmpty filtered={records.length > 0} cleared={cleared} />
+          </div>
+        )}
+      </div>
+    </LayoutGroup>
   )
 }
 

@@ -7,6 +7,7 @@
     "allow-refresh-attendance",
     "allow-attempt-attendance",
     "allow-hide-panel",
+    "allow-resize-panel",
     "allow-open-page",
     "allow-quit-app",
     "core:event:allow-listen",

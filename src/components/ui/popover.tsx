@@ -21,7 +21,7 @@ export function PopoverContent({
         collisionPadding={collisionPadding}
         collisionBoundary={document.documentElement}
         className={cn(
-          'floating-layer z-50 max-h-(--radix-popover-content-available-height) w-[280px] max-w-(--radix-popover-content-available-width) origin-(--radix-popover-content-transform-origin) overflow-y-auto rounded-xl p-4',
+          'floating-layer z-50 max-h-(--radix-popover-content-available-height) w-[280px] max-w-(--radix-popover-content-available-width) origin-(--radix-popover-content-transform-origin) overflow-y-auto rounded-[11px] p-4',
           className,
         )}
         {...props}

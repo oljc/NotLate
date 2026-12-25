@@ -11,7 +11,10 @@ export const previewPlan: Plan = {
     arrival: { mode: 'fixed', start: '08:15' },
     departure: { mode: 'fixed', start: '18:10' },
   },
-  calendar: { [monday]: 'holiday', [addDays(monday, 5)]: 'makeup' },
+  calendar: {
+    [monday]: { mark: 'holiday', name: '示例' },
+    [addDays(monday, 5)]: { mark: 'makeup', name: '' },
+  },
   overrides: {
     [addDays(monday, 10)]: {
       kind: 'custom',

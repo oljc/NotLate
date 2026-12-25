@@ -1962,6 +1962,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-positioner",
  "tauri-plugin-single-instance",
+ "tray-icon",
 ]
 
 [[package]]

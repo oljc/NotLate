@@ -19,6 +19,12 @@ const snapshot = {
   next: null,
   dayKind: 'work',
   calendarCovered: true,
+  verified: false,
+  arrival: null,
+  departure: null,
+  syncedAt: null,
+  arrivalCard: { planned: '08:25', actual: null, status: 'missed' },
+  departureCard: { planned: '17:31', actual: null, status: 'early' },
   page: 'settings',
 }
 const appState = {
@@ -26,8 +32,8 @@ const appState = {
   plan: {
     enabled: false,
     times: {
-      arrival: { mode: 'fixed', start: null },
-      departure: { mode: 'fixed', start: null },
+      arrival: { mode: 'fixed', start: '08:25' },
+      departure: { mode: 'fixed', start: '17:31' },
     },
     triggers: {
       arrival: { enabled: true, timer: true, startup: true, wake: true },
@@ -46,6 +52,14 @@ const appState = {
   },
   records: [],
   calendarYears: [],
+  rules: {
+    arrivalMin: '08:00',
+    arrivalMax: '08:29',
+    arrivalDefault: '08:25',
+    departureMin: '17:30',
+    departureDefault: '17:31',
+    season: null,
+  },
 }
 
 beforeEach(() => {
@@ -72,12 +86,12 @@ it('托盘只发送对应的桌面命令，卸载后不再响应 Esc', async () 
   fireEvent.click(screen.getByRole('button', { name: '退出 NotLate' }))
   view.unmount()
   fireEvent.keyDown(window, { key: 'Escape' })
-  expect(ipc.mock.calls.map(([command]) => command)).toEqual([
-    'desktop_snapshot',
-    'open_page',
-    'hide_panel',
-    'quit_app',
-  ])
+  expect(
+    ipc.mock.calls
+      .map(([command]) => command)
+      .filter(command => command !== 'resize_panel' && command !== 'desktop_snapshot'),
+  ).toEqual(['open_page', 'hide_panel', 'quit_app'])
+  expect(ipc).toHaveBeenCalledWith('desktop_snapshot')
   expect(ipc).toHaveBeenCalledWith('open_page', { page: 'settings' })
 })
 

@@ -43,13 +43,16 @@ export function activity(records: readonly ExecutionRecord[], filter: Filter) {
   return { counts, days: [...groups].sort(([a], [b]) => b.localeCompare(a)) }
 }
 
-export function dayLabel(date: string, now: Date): string {
+export function dayHeading(date: string, now: Date): { primary: string; secondary: string } {
   const day = new Date(`${date}T12:00:00`)
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
-  let relative = ''
-  if (day.toDateString() === now.toDateString()) relative = '今天 · '
-  if (day.toDateString() === yesterday.toDateString()) relative = '昨天 · '
+  const weekday = `星期${'日一二三四五六'[day.getDay()]}`
   const year = day.getFullYear() === now.getFullYear() ? '' : `${day.getFullYear()}年`
-  return `${relative}${year}${day.getMonth() + 1}月${day.getDate()}日 星期${'日一二三四五六'[day.getDay()]}`
+  const calendar = `${year}${day.getMonth() + 1}月${day.getDate()}日`
+  if (day.toDateString() === now.toDateString())
+    return { primary: '今天', secondary: `${calendar} ${weekday}` }
+  if (day.toDateString() === yesterday.toDateString())
+    return { primary: '昨天', secondary: `${calendar} ${weekday}` }
+  return { primary: calendar, secondary: weekday }
 }

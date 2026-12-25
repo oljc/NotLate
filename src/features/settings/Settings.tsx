@@ -79,88 +79,86 @@ export default function Settings({
         onChange={onChange}
         onInvalidChange={onInvalidChange}
       />
-      <div className="two-col">
-        <section className="surface p-4">
-          <h2 className="section-title" id="appearance">
-            <Palette aria-hidden size={16} />
-            外观
-          </h2>
-          <fieldset
-            aria-labelledby="appearance"
-            aria-busy={saving}
-            disabled={resetting}
-            className="mt-4 grid grid-cols-3 gap-2"
-          >
-            {THEMES.map(([value, label]) => (
-              <label
-                key={value}
-                className="group flex min-w-0 flex-col items-center gap-2 text-xs has-checked:font-medium has-checked:text-primary-text"
+      <section className="surface p-4">
+        <h2 className="section-title" id="appearance">
+          <Palette aria-hidden size={16} />
+          外观
+        </h2>
+        <fieldset
+          aria-labelledby="appearance"
+          aria-busy={saving}
+          disabled={resetting}
+          className="mt-4 grid grid-cols-3 gap-2"
+        >
+          {THEMES.map(([value, label]) => (
+            <label
+              key={value}
+              className="group flex min-w-0 flex-col items-center gap-2 text-xs has-checked:font-medium has-checked:text-primary-text"
+            >
+              <input
+                type="radio"
+                name="theme"
+                className="sr-only"
+                checked={snapshot.theme === value}
+                aria-disabled={saving || resetting}
+                onChange={() => void changeTheme(value)}
+              />
+              <span
+                className={cn(
+                  'relative w-full max-w-32 rounded-lg border border-border p-0.5 transition duration-150 group-has-focus-visible:outline-2 group-has-focus-visible:outline-offset-2 group-has-focus-visible:outline-primary-text group-has-checked:border-primary',
+                  !saving &&
+                    !resetting &&
+                    'group-hover:bg-control motion-safe:group-hover:-translate-y-0.5',
+                )}
               >
-                <input
-                  type="radio"
-                  name="theme"
-                  className="sr-only"
-                  checked={snapshot.theme === value}
-                  aria-disabled={saving || resetting}
-                  onChange={() => void changeTheme(value)}
-                />
-                <span
-                  className={cn(
-                    'relative w-full max-w-32 rounded-lg border border-border p-0.5 transition duration-150 group-has-focus-visible:outline-2 group-has-focus-visible:outline-offset-2 group-has-focus-visible:outline-primary-text group-has-checked:border-primary',
-                    !saving &&
-                      !resetting &&
-                      'group-hover:bg-control motion-safe:group-hover:-translate-y-0.5',
-                  )}
-                >
-                  <ThemePreview theme={value} />
-                  {snapshot.theme === value && (
-                    <Check
-                      aria-hidden
-                      size={16}
-                      strokeWidth={3}
-                      className="absolute right-1.5 bottom-1.5 rounded-full bg-primary p-0.5 text-primary-foreground"
-                    />
-                  )}
-                </span>
-                {label}
-              </label>
-            ))}
-          </fieldset>
-          {(error || snapshot.storageWarning) && (
-            <p role="alert" className="mt-2 text-xs text-destructive">
-              {error || '无法读取或保存外观偏好，暂时跟随系统。'}
-            </p>
-          )}
-        </section>
-        <section className="surface p-4">
-          <h2 className="section-title">
-            <SlidersHorizontal aria-hidden size={16} />
-            运行偏好
-          </h2>
-          <div className="mt-3 space-y-3">
-            {OPTIONS.map(([key, Icon, label, description]) => (
-              <div key={key} className="flex items-center gap-2">
-                <Icon aria-hidden size={16} className="shrink-0 text-muted-foreground" />
-                <div className="min-w-0 flex-1">
-                  <label className="block text-[13px] font-medium" htmlFor={key}>
-                    {label}
-                  </label>
-                  <p id={`${key}-description`} className="text-xs text-muted-foreground">
-                    {description}
-                  </p>
-                </div>
-                <Switch
-                  id={key}
-                  aria-describedby={`${key}-description`}
-                  checked={preferences[key]}
-                  disabled={resetting}
-                  onCheckedChange={checked => onChange({ ...preferences, [key]: checked })}
-                />
+                <ThemePreview theme={value} />
+                {snapshot.theme === value && (
+                  <Check
+                    aria-hidden
+                    size={16}
+                    strokeWidth={3}
+                    className="absolute right-1.5 bottom-1.5 rounded-full bg-primary p-0.5 text-primary-foreground"
+                  />
+                )}
+              </span>
+              {label}
+            </label>
+          ))}
+        </fieldset>
+        {(error || snapshot.storageWarning) && (
+          <p role="alert" className="mt-2 text-xs text-destructive">
+            {error || '无法读取或保存外观偏好，暂时跟随系统。'}
+          </p>
+        )}
+      </section>
+      <section className="surface p-4">
+        <h2 className="section-title">
+          <SlidersHorizontal aria-hidden size={16} />
+          运行偏好
+        </h2>
+        <div className="mt-3 space-y-3">
+          {OPTIONS.map(([key, Icon, label, description]) => (
+            <div key={key} className="flex items-center gap-2">
+              <Icon aria-hidden size={16} className="shrink-0 text-muted-foreground" />
+              <div className="min-w-0 flex-1">
+                <label className="block text-[13px] font-medium" htmlFor={key}>
+                  {label}
+                </label>
+                <p id={`${key}-description`} className="text-xs text-muted-foreground">
+                  {description}
+                </p>
               </div>
-            ))}
-          </div>
-        </section>
-      </div>
+              <Switch
+                id={key}
+                aria-describedby={`${key}-description`}
+                checked={preferences[key]}
+                disabled={resetting}
+                onCheckedChange={checked => onChange({ ...preferences, [key]: checked })}
+              />
+            </div>
+          ))}
+        </div>
+      </section>
       <DataManagement
         key={String(preview)}
         preview={preview}

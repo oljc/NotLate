@@ -1,6 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { ExecutionRecord } from '@/features/records/model'
-import type { Override, Plan, TimeRule, Times, Triggers } from '@/features/schedule/model'
+import type {
+  Override,
+  Plan,
+  PlanRules,
+  TimeRule,
+  Times,
+  Triggers,
+} from '@/features/schedule/model'
 import type { Preferences } from '@/features/settings/model'
 
 export type Theme = 'system' | 'light' | 'dark'
@@ -28,6 +35,20 @@ export interface DesktopSnapshot {
   next: NextRun | null
   dayKind: 'work' | 'rest' | 'holiday' | 'makeup' | 'custom'
   calendarCovered: boolean
+  verified: boolean
+  arrival: string | null
+  departure: string | null
+  syncedAt: string | null
+  arrivalCard: ShiftCard
+  departureCard: ShiftCard
+}
+
+export type CardPhase = 'unset' | 'early' | 'pending' | 'missed' | 'completed'
+
+export interface ShiftCard {
+  planned: string | null
+  actual: string | null
+  status: CardPhase
 }
 
 export interface AppSnapshot extends DesktopSnapshot {
@@ -35,6 +56,7 @@ export interface AppSnapshot extends DesktopSnapshot {
   preferences: Preferences
   records: ExecutionRecord[]
   calendarYears: number[]
+  rules: PlanRules
 }
 
 function isTheme(value: unknown): value is Theme {
@@ -92,10 +114,22 @@ export function parseSnapshot(input: unknown): DesktopSnapshot {
       input.dayKind !== 'makeup' &&
       input.dayKind !== 'custom') ||
     !('calendarCovered' in input) ||
-    typeof input.calendarCovered !== 'boolean'
+    typeof input.calendarCovered !== 'boolean' ||
+    !('verified' in input) ||
+    typeof input.verified !== 'boolean' ||
+    !('arrival' in input) ||
+    (input.arrival !== null && typeof input.arrival !== 'string') ||
+    !('departure' in input) ||
+    (input.departure !== null && typeof input.departure !== 'string') ||
+    !('syncedAt' in input) ||
+    (input.syncedAt !== null && typeof input.syncedAt !== 'string') ||
+    !('arrivalCard' in input) ||
+    !('departureCard' in input)
   ) {
     throw new Error('无效的桌面状态')
   }
+  const arrivalCard = parseShiftCard(input.arrivalCard)
+  const departureCard = parseShiftCard(input.departureCard)
   return {
     page: input.page,
     theme: input.theme,
@@ -107,7 +141,33 @@ export function parseSnapshot(input: unknown): DesktopSnapshot {
     next: parseNext(input.next),
     dayKind: input.dayKind,
     calendarCovered: input.calendarCovered,
+    verified: input.verified,
+    arrival: input.arrival,
+    departure: input.departure,
+    syncedAt: input.syncedAt,
+    arrivalCard,
+    departureCard,
   }
+}
+
+function parseShiftCard(value: unknown): ShiftCard {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('planned' in value) ||
+    (value.planned !== null && typeof value.planned !== 'string') ||
+    !('actual' in value) ||
+    (value.actual !== null && typeof value.actual !== 'string') ||
+    !('status' in value) ||
+    (value.status !== 'unset' &&
+      value.status !== 'early' &&
+      value.status !== 'pending' &&
+      value.status !== 'missed' &&
+      value.status !== 'completed')
+  ) {
+    throw new Error('无效的考勤卡片')
+  }
+  return { planned: value.planned, actual: value.actual, status: value.status }
 }
 
 function parseTimeRule(value: unknown): TimeRule {
@@ -201,10 +261,19 @@ function parsePlan(value: unknown): Plan {
   }
   const overrides: Record<string, Override> = {}
   for (const [date, item] of Object.entries(value.overrides)) overrides[date] = parseOverride(item)
-  const calendar: Record<string, 'holiday' | 'makeup'> = {}
-  for (const [date, mark] of Object.entries(value.calendar)) {
-    if (mark !== 'holiday' && mark !== 'makeup') throw new Error('无效的节假日标记')
-    calendar[date] = mark
+  const calendar: Record<string, { mark: 'holiday' | 'makeup'; name: string }> = {}
+  for (const [date, item] of Object.entries(value.calendar)) {
+    if (
+      typeof item !== 'object' ||
+      item === null ||
+      !('mark' in item) ||
+      (item.mark !== 'holiday' && item.mark !== 'makeup') ||
+      !('name' in item) ||
+      typeof item.name !== 'string'
+    ) {
+      throw new Error('无效的节假日标记')
+    }
+    calendar[date] = { mark: item.mark, name: item.name }
   }
   return {
     enabled: value.enabled,
@@ -299,7 +368,8 @@ export function parseAppSnapshot(input: unknown): AppSnapshot {
     !Array.isArray(input.records) ||
     !('calendarYears' in input) ||
     !Array.isArray(input.calendarYears) ||
-    !input.calendarYears.every(year => typeof year === 'number')
+    !input.calendarYears.every(year => typeof year === 'number') ||
+    !('rules' in input)
   ) {
     throw new Error('无效的应用状态')
   }
@@ -309,6 +379,36 @@ export function parseAppSnapshot(input: unknown): AppSnapshot {
     preferences: parsePreferences(input.preferences),
     records: input.records.map(parseRecord),
     calendarYears: input.calendarYears,
+    rules: parseRules(input.rules),
+  }
+}
+
+function parseRules(value: unknown): PlanRules {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('arrivalMin' in value) ||
+    typeof value.arrivalMin !== 'string' ||
+    !('arrivalMax' in value) ||
+    typeof value.arrivalMax !== 'string' ||
+    !('arrivalDefault' in value) ||
+    typeof value.arrivalDefault !== 'string' ||
+    !('departureMin' in value) ||
+    typeof value.departureMin !== 'string' ||
+    !('departureDefault' in value) ||
+    typeof value.departureDefault !== 'string' ||
+    !('season' in value) ||
+    (value.season !== null && value.season !== 'winter' && value.season !== 'summer')
+  ) {
+    throw new Error('无效的考勤规则')
+  }
+  return {
+    arrivalMin: value.arrivalMin,
+    arrivalMax: value.arrivalMax,
+    arrivalDefault: value.arrivalDefault,
+    departureMin: value.departureMin,
+    departureDefault: value.departureDefault,
+    season: value.season,
   }
 }
 
@@ -339,10 +439,13 @@ export type ServicePage = 'casLogin' | 'portal' | 'unknown'
 export type ServiceCode =
   | 'PAGE_OBSERVED'
   | 'PAGE_UNAVAILABLE'
-  | 'TRANSPORT_UNCONFIRMED'
   | 'AUTH_OK'
   | 'AUTH_FAILED'
   | 'AUTH_NEEDS_MANUAL'
+  | 'ATTENDANCE_OK'
+  | 'ATTENDANCE_UNKNOWN'
+  | 'ATTENDANCE_BLOCKED'
+  | 'LOCAL_LIMIT'
 
 export interface ServiceOutcome {
   verified: boolean
@@ -351,16 +454,21 @@ export interface ServiceOutcome {
   code: ServiceCode
   message: string
   page: ServicePage | null
+  arrival: string | null
+  departure: string | null
 }
 
 function isServiceCode(value: unknown): value is ServiceCode {
   return (
     value === 'PAGE_OBSERVED' ||
     value === 'PAGE_UNAVAILABLE' ||
-    value === 'TRANSPORT_UNCONFIRMED' ||
     value === 'AUTH_OK' ||
     value === 'AUTH_FAILED' ||
-    value === 'AUTH_NEEDS_MANUAL'
+    value === 'AUTH_NEEDS_MANUAL' ||
+    value === 'ATTENDANCE_OK' ||
+    value === 'ATTENDANCE_UNKNOWN' ||
+    value === 'ATTENDANCE_BLOCKED' ||
+    value === 'LOCAL_LIMIT'
   )
 }
 
@@ -375,7 +483,7 @@ function parseOutcome(input: unknown): ServiceOutcome {
     !('verified' in input) ||
     typeof input.verified !== 'boolean' ||
     !('submitted' in input) ||
-    input.submitted !== false ||
+    typeof input.submitted !== 'boolean' ||
     !('webviewCreated' in input) ||
     typeof input.webviewCreated !== 'boolean' ||
     !('code' in input) ||
@@ -385,17 +493,23 @@ function parseOutcome(input: unknown): ServiceOutcome {
     input.message.length === 0 ||
     input.message.length > 160 ||
     !('page' in input) ||
-    !isServicePage(input.page)
+    !isServicePage(input.page) ||
+    !('arrival' in input) ||
+    (input.arrival !== null && typeof input.arrival !== 'string') ||
+    !('departure' in input) ||
+    (input.departure !== null && typeof input.departure !== 'string')
   ) {
     throw new Error('无效的企业服务结果')
   }
   return {
     verified: input.verified,
-    submitted: false,
+    submitted: input.submitted,
     webviewCreated: input.webviewCreated,
     code: input.code,
     message: input.message,
     page: input.page,
+    arrival: input.arrival,
+    departure: input.departure,
   }
 }
 
@@ -451,6 +565,68 @@ export function previewTrayStatus(
 
 export function hidePanel(): Promise<void> {
   return invoke('hide_panel')
+}
+
+export function resizePanel(height: number): Promise<void> {
+  return invoke('resize_panel', { height })
+}
+
+export function revealPassword(): Promise<string> {
+  return invoke<unknown>('reveal_password').then(value => {
+    if (typeof value !== 'string') throw new Error('无效的密码读取结果')
+    return value
+  })
+}
+
+export interface DataLocation {
+  path: string
+  isDefault: boolean
+  available: boolean
+}
+
+function parseDataLocation(input: unknown): DataLocation {
+  if (
+    typeof input !== 'object' ||
+    input === null ||
+    !('path' in input) ||
+    typeof input.path !== 'string' ||
+    input.path.length === 0 ||
+    !('isDefault' in input) ||
+    typeof input.isDefault !== 'boolean' ||
+    !('available' in input) ||
+    typeof input.available !== 'boolean'
+  ) {
+    throw new Error('无效的数据目录')
+  }
+  return { path: input.path, isDefault: input.isDefault, available: input.available }
+}
+
+export function dataLocation(): Promise<DataLocation> {
+  return invoke<unknown>('data_location').then(parseDataLocation)
+}
+
+export function openDataDir(): Promise<void> {
+  return invoke('open_data_dir')
+}
+
+export function chooseDataDir(): Promise<DataLocation> {
+  return invoke<unknown>('choose_data_dir').then(parseDataLocation)
+}
+
+export function resetDataDir(): Promise<DataLocation> {
+  return invoke<unknown>('reset_data_dir').then(parseDataLocation)
+}
+
+export function invokeCode(error: unknown): string | null {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string'
+  ) {
+    return error.code
+  }
+  return null
 }
 
 export function quitApp(): Promise<void> {

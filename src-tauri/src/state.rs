@@ -1,8 +1,9 @@
 use crate::{
     attendance::{self, Trigger},
-    calendar::{self, DayMark},
-    config::{Config, Plan, PreferenceUpdate},
+    calendar::{self, Catalog, OfficialDay},
+    config::{self, Config, Plan, PreferenceUpdate},
     log::Logger,
+    paths::{self, DataLocation, StorePaths},
     records::{ExecutionRecord, RecordFile},
     scheduler::{self, NextRun},
     storage::{read_json, write_json},
@@ -20,26 +21,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Theme {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
+pub(crate) use crate::config::Theme;
 
-impl Theme {
-    pub(crate) fn native(self) -> Option<tauri::Theme> {
-        match self {
-            Self::System => None,
-            Self::Dark => Some(tauri::Theme::Dark),
-            Self::Light => Some(tauri::Theme::Light),
-        }
-    }
-}
-
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Appearance {
     theme: Theme,
@@ -65,10 +49,24 @@ pub(crate) struct Snapshot {
     pub(crate) next: Option<NextRun>,
     pub(crate) day_kind: &'static str,
     pub(crate) calendar_covered: bool,
+    pub(crate) verified: bool,
+    pub(crate) arrival: Option<String>,
+    pub(crate) departure: Option<String>,
+    pub(crate) synced_at: Option<String>,
+    pub(crate) arrival_card: ShiftCard,
+    pub(crate) departure_card: ShiftCard,
     version: &'static str,
     page: Page,
     #[serde(skip)]
     pub(crate) first_launch: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ShiftCard {
+    planned: Option<String>,
+    actual: Option<String>,
+    status: &'static str,
 }
 
 #[derive(Clone, Serialize)]
@@ -91,6 +89,39 @@ pub(crate) struct AppSnapshot {
     preferences: PublicPreferences,
     records: Vec<ExecutionRecord>,
     calendar_years: Vec<i32>,
+    rules: PlanRules,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlanRules {
+    arrival_min: &'static str,
+    arrival_max: &'static str,
+    arrival_default: &'static str,
+    departure_min: &'static str,
+    departure_default: &'static str,
+    season: Option<&'static str>,
+}
+
+fn plan_rules() -> PlanRules {
+    let date = today();
+    let season = attendance::season(&date);
+    let (arrival_min, _) = attendance::window_bounds(attendance::Shift::Arrival, &date);
+    PlanRules {
+        arrival_min,
+        arrival_max: config::ARRIVAL_LAST,
+        arrival_default: config::ARRIVAL_DEFAULT,
+        departure_min: attendance::window_bounds(attendance::Shift::Departure, &date).0,
+        departure_default: match season {
+            Some(attendance::Season::Summer) => config::DEPARTURE_SUMMER_DEFAULT,
+            Some(attendance::Season::Winter) | None => config::DEPARTURE_WINTER_DEFAULT,
+        },
+        season: match season {
+            Some(attendance::Season::Summer) => Some("summer"),
+            Some(attendance::Season::Winter) => Some("winter"),
+            None => None,
+        },
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -100,43 +131,33 @@ struct PlanView {
     times: crate::config::Times,
     triggers: crate::config::ShiftTriggers,
     overrides: BTreeMap<String, crate::config::Override>,
-    calendar: BTreeMap<String, DayMark>,
+    calendar: BTreeMap<String, OfficialDay>,
 }
 
 struct Inner {
     snapshot: Snapshot,
     config: Config,
-    records: RecordFile,
+    catalog: Catalog,
 }
 
 pub(crate) struct AppState {
-    appearance_path: PathBuf,
-    config_path: PathBuf,
-    records_path: PathBuf,
+    paths: Mutex<StorePaths>,
     logger: Logger,
     inner: Mutex<Inner>,
     busy: AtomicBool,
-    session_verified: AtomicBool,
+    tray_running: AtomicBool,
+    tray_error: AtomicBool,
 }
 
 impl AppState {
     pub(crate) fn load_in(config_dir: &Path, data_dir: &Path, log_dir: &Path) -> Self {
-        let appearance_path = config_dir.join("appearance.json");
-        let config_path = config_dir.join("config.json");
-        let records_path = data_dir.join("records.json");
-        let logger = Logger::open(log_dir);
-        let appearance = read_json::<Appearance>(&appearance_path);
-        let first_launch = matches!(&appearance, Err(e) if e.kind() == io::ErrorKind::NotFound)
-            && !config_path.exists();
-        let storage_warning = !first_launch && appearance.is_err() && appearance_path.exists();
-        let (config, config_warning) = load_config(&config_path, first_launch);
-        let (records, records_warning) = load_records(&records_path);
-        if config_warning {
-            logger.write("WARN", "配置损坏，已恢复默认并关闭自动执行");
-        }
-        if records_warning {
-            logger.write("WARN", "执行记录损坏，已重新初始化本地记录");
-        }
+        let paths = StorePaths::resolve(config_dir, data_dir, log_dir);
+        let logger = Logger::open(&paths.logs);
+        let first_launch =
+            !paths.config.exists() && !paths.appearance.exists() && !paths.records.exists();
+        let loaded = load_store(&paths, first_launch, &logger);
+        let config = loaded.config;
+        let catalog = catalog_for(&config);
         if config.preferences.autostart && system::set_autostart(true).is_err() {
             logger.write("WARN", "无法同步开机启动项");
         }
@@ -144,50 +165,134 @@ impl AppState {
         let snapshot = Snapshot {
             first_launch,
             page: Page::default(),
-            storage_warning,
-            config_warning,
-            records_warning,
+            storage_warning: loaded.storage_warning,
+            config_warning: loaded.config_warning,
+            records_warning: loaded.records_warning,
             enabled: config.plan.enabled,
-            next: compute_next(&config.plan),
-            day_kind: current_day_kind(&config.plan),
-            calendar_covered: calendar::covered_years()
-                .contains(&today().get(0..4).and_then(|y| y.parse().ok()).unwrap_or(0)),
-            theme: appearance.unwrap_or_default().theme,
+            next: compute_next(&config.plan, &catalog),
+            day_kind: current_day_kind(&config.plan, &catalog),
+            calendar_covered: catalog.year_covered(&today()),
+            verified: config.preferences.verified,
+            arrival: today_time(&config, true),
+            departure: today_time(&config, false),
+            synced_at: today_synced(&config),
+            arrival_card: shift_card(&config, attendance::Shift::Arrival),
+            departure_card: shift_card(&config, attendance::Shift::Departure),
+            theme: config.theme,
             version: env!("CARGO_PKG_VERSION"),
         };
         Self {
-            appearance_path,
-            config_path,
-            records_path,
+            paths: Mutex::new(paths),
             logger,
             inner: Mutex::new(Inner {
                 snapshot,
                 config,
-                records,
+                catalog,
             }),
             busy: AtomicBool::new(false),
-            session_verified: AtomicBool::new(false),
+            tray_running: AtomicBool::new(false),
+            tray_error: AtomicBool::new(false),
         }
     }
 
-    pub(crate) fn set_session_verified(&self, verified: bool) {
-        self.session_verified.store(verified, Ordering::SeqCst);
+    fn paths(&self) -> io::Result<StorePaths> {
+        self.paths
+            .lock()
+            .map(|paths| paths.clone())
+            .map_err(|_| io::Error::other("state unavailable"))
     }
 
-    pub(crate) fn run_due(&self, trigger: Trigger) -> io::Result<AppSnapshot> {
+    pub(crate) fn data_location(&self) -> io::Result<DataLocation> {
+        Ok(self.paths()?.location())
+    }
+
+    pub(crate) fn log_dir(&self) -> PathBuf {
+        self.logger.log_dir()
+    }
+
+    pub(crate) fn stored_password(&self) -> io::Result<String> {
+        Ok(self.lock()?.config.preferences.password.clone())
+    }
+
+    pub(crate) fn migrate_data(&self, root: Option<&Path>) -> io::Result<DataLocation> {
         if self
             .busy
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            return self.app_snapshot();
+            return Err(io::Error::other("busy"));
         }
-        let result = self.run_due_locked(trigger);
+        let result = self.migrate_locked(root);
         self.busy.store(false, Ordering::SeqCst);
         result
     }
 
-    fn run_due_locked(&self, trigger: Trigger) -> io::Result<AppSnapshot> {
+    fn migrate_locked(&self, root: Option<&Path>) -> io::Result<DataLocation> {
+        let from = self.paths()?;
+        let to = paths::target_paths(&from, root)?;
+        paths::migrate(&from, &to)?;
+        self.logger.relocate(&to.logs);
+        *self
+            .paths
+            .lock()
+            .map_err(|_| io::Error::other("state unavailable"))? = to.clone();
+        self.logger.write("INFO", "数据目录已更新");
+        Ok(to.location())
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_tray_running(&self, running: bool) {
+        self.tray_running.store(running, Ordering::SeqCst);
+    }
+
+    pub(crate) fn set_tray_error(&self, error: bool) {
+        self.tray_error.store(error, Ordering::SeqCst);
+    }
+
+    pub(crate) fn tray_status(&self) -> crate::desktop::TrayStatus {
+        if self.busy.load(Ordering::SeqCst) || self.tray_running.load(Ordering::SeqCst) {
+            return crate::desktop::TrayStatus::Running;
+        }
+        let snapshot = self.snapshot().ok();
+        if self.tray_error.load(Ordering::SeqCst)
+            || snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.storage_warning || snapshot.config_warning || snapshot.records_warning
+            })
+        {
+            return crate::desktop::TrayStatus::Error;
+        }
+        if snapshot.is_some_and(|snapshot| snapshot.enabled) {
+            crate::desktop::TrayStatus::Normal
+        } else {
+            crate::desktop::TrayStatus::Paused
+        }
+    }
+
+    pub(crate) fn take_due(
+        &self,
+        trigger: Trigger,
+    ) -> io::Result<(AppSnapshot, Vec<attendance::Shift>)> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Ok((self.app_snapshot()?, Vec::new()));
+        }
+        let result = self.take_due_locked(trigger);
+        if !result.as_ref().is_ok_and(|(_, shifts)| !shifts.is_empty()) {
+            self.busy.store(false, Ordering::SeqCst);
+        }
+        result
+    }
+
+    fn take_due_locked(
+        &self,
+        trigger: Trigger,
+    ) -> io::Result<(AppSnapshot, Vec<attendance::Shift>)> {
         let mut inner = self.lock()?;
         let date = today();
         let now = now_time();
@@ -196,41 +301,191 @@ impl AppState {
             &date,
             &now,
             &inner.config.plan,
-            &calendar::official(),
-            &inner.records.records,
+            &inner.catalog,
+            &inner.config.records,
             trigger,
         );
-        if due.is_empty() {
-            drop(inner);
-            return self.refresh_schedule();
-        }
         let notify = inner.config.preferences.notifications && trigger != Trigger::Manual;
         let mut notes = Vec::new();
+        let mut execute = Vec::new();
         for (shift, decision) in due {
-            if let attendance::Decision::Record { result, reason } = decision {
-                inner.records.records.push(attendance::record(
-                    &date,
-                    &executed_at,
-                    shift,
-                    trigger,
-                    result,
-                    reason,
-                ));
-                notes.push(reason);
-                self.logger.write("INFO", reason);
+            match decision {
+                attendance::Decision::Record { result, reason } => {
+                    inner.config.records.push(attendance::record(
+                        &date,
+                        &executed_at,
+                        shift,
+                        trigger,
+                        result,
+                        reason,
+                    ));
+                    notes.push(reason);
+                    self.logger.write("INFO", reason);
+                }
+                attendance::Decision::Execute if !inner.config.preferences.verified => {
+                    let reason = "尚未完成登录验证";
+                    inner.config.records.push(attendance::record(
+                        &date,
+                        &executed_at,
+                        shift,
+                        trigger,
+                        "skipped",
+                        reason,
+                    ));
+                    notes.push(reason);
+                    self.logger.write("INFO", reason);
+                }
+                attendance::Decision::Execute if already_punched(&inner.config, &date, shift) => {}
+                attendance::Decision::Execute => execute.push(shift),
+                attendance::Decision::Ignore => {}
             }
         }
-        inner.records.prune(&date);
-        write_json(&self.records_path, &inner.records)?;
-        inner.snapshot.next = compute_next(&inner.config.plan);
-        inner.snapshot.day_kind = current_day_kind(&inner.config.plan);
+        prune_records(&mut inner.config, &date);
+        persist(&self.paths()?, &inner.config)?;
+        sync_attendance(&mut inner);
         drop(inner);
         if notify {
             for reason in notes {
                 let _ = system::notify("NotLate", reason);
             }
         }
+        Ok((self.app_snapshot()?, execute))
+    }
+
+    pub(crate) fn finish_due(&self) {
+        self.busy.store(false, Ordering::SeqCst);
+    }
+
+    pub(crate) fn retry_eligible(
+        &self,
+        shift: attendance::Shift,
+        trigger: Trigger,
+    ) -> io::Result<bool> {
+        let inner = self.lock()?;
+        let date = today();
+        if already_punched(&inner.config, &date, shift) {
+            return Ok(false);
+        }
+        Ok(attendance::decide(
+            &date,
+            &now_time(),
+            &inner.config.plan,
+            &inner.catalog,
+            &inner.config.records,
+            shift,
+            trigger,
+        ) == attendance::Decision::Execute)
+    }
+
+    pub(crate) fn apply_outcome(&self, outcome: &crate::enterprise::Outcome) -> io::Result<()> {
+        let mut inner = self.lock()?;
+        if outcome.verified {
+            inner.config.preferences.verified = true;
+        } else if outcome.credential_invalid {
+            inner.config.preferences.verified = false;
+            inner.config.plan.enabled = false;
+            inner.snapshot.enabled = false;
+        }
+        if outcome.verified || outcome.arrival.is_some() || outcome.departure.is_some() {
+            let date = today();
+            if inner.config.attendance.date != date {
+                inner.config.attendance = crate::config::AttendanceCache {
+                    date: date.clone(),
+                    ..crate::config::AttendanceCache::default()
+                };
+            }
+            if outcome.arrival.is_some() {
+                inner.config.attendance.arrival = outcome.arrival.clone();
+            }
+            if outcome.departure.is_some() {
+                inner.config.attendance.departure = outcome.departure.clone();
+            }
+            inner.config.attendance.synced_at = Some(format!("{date}T{}:00+08:00", now_time()));
+        }
+        persist(&self.paths()?, &inner.config)?;
+        sync_attendance(&mut inner);
+        Ok(())
+    }
+
+    pub(crate) fn record_attempt(
+        &self,
+        shift: attendance::Shift,
+        trigger: Trigger,
+        outcome: &crate::enterprise::Outcome,
+    ) -> io::Result<AppSnapshot> {
+        self.apply_outcome(outcome)?;
+        let mut inner = self.lock()?;
+        let date = today();
+        let executed_at = format!("{date}T{}:00+08:00", now_time());
+        let (result, reason) = if outcome.submitted
+            || match shift {
+                attendance::Shift::Arrival => outcome.arrival.is_some(),
+                attendance::Shift::Departure => outcome.departure.is_some(),
+            } {
+            ("success", outcome.message.as_str())
+        } else if outcome.code == "ATTENDANCE_UNKNOWN" {
+            ("unknown", outcome.message.as_str())
+        } else if outcome.code == "ATTENDANCE_BLOCKED" {
+            ("skipped", outcome.message.as_str())
+        } else {
+            ("failed", outcome.message.as_str())
+        };
+        inner.config.records.push(crate::records::ExecutionRecord {
+            id: format!(
+                "{date}-{}-{}-{executed_at}",
+                match shift {
+                    attendance::Shift::Arrival => "arrival",
+                    attendance::Shift::Departure => "departure",
+                },
+                match trigger {
+                    Trigger::Manual => "manual",
+                    Trigger::Timer => "timer",
+                    Trigger::Startup => "startup",
+                    Trigger::Wake => "wake",
+                }
+            ),
+            date: date.clone(),
+            executed_at,
+            shift: match shift {
+                attendance::Shift::Arrival => "arrival",
+                attendance::Shift::Departure => "departure",
+            }
+            .into(),
+            trigger: match trigger {
+                Trigger::Manual => "manual",
+                Trigger::Timer => "timer",
+                Trigger::Startup => "startup",
+                Trigger::Wake => "wake",
+            }
+            .into(),
+            result: result.into(),
+            reason: Some(reason.chars().take(160).collect()),
+        });
+        prune_records(&mut inner.config, &date);
+        persist(&self.paths()?, &inner.config)?;
+        inner.snapshot.next = compute_next(&inner.config.plan, &inner.catalog);
+        drop(inner);
+        if inner_notify_needed(trigger, result) {
+            let _ = system::notify("NotLate", reason);
+        }
         self.app_snapshot()
+    }
+
+    pub(crate) fn verified(&self) -> io::Result<bool> {
+        Ok(self.lock()?.config.preferences.verified)
+    }
+
+    pub(crate) fn manual_limit(
+        &self,
+        shift: attendance::Shift,
+    ) -> io::Result<Option<&'static str>> {
+        let inner = self.lock()?;
+        Ok(attendance::manual_limit(
+            &now_time(),
+            &inner.config.plan,
+            &today(),
+            shift,
+        ))
     }
 
     pub(crate) fn service_login(&self) -> io::Result<(String, String, String)> {
@@ -247,17 +502,14 @@ impl AppState {
     }
 
     pub(crate) fn snapshot(&self) -> io::Result<Snapshot> {
-        self.inner
-            .lock()
-            .map(|inner| inner.snapshot.clone())
-            .map_err(|_| io::Error::other("state unavailable"))
+        let mut inner = self.lock()?;
+        sync_attendance(&mut inner);
+        Ok(inner.snapshot.clone())
     }
 
     pub(crate) fn app_snapshot(&self) -> io::Result<AppSnapshot> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|_| io::Error::other("state unavailable"))?;
+        let mut inner = self.lock()?;
+        sync_attendance(&mut inner);
         Ok(AppSnapshot {
             desktop: inner.snapshot.clone(),
             plan: PlanView {
@@ -265,33 +517,25 @@ impl AppState {
                 times: inner.config.plan.times.clone(),
                 triggers: inner.config.plan.triggers.clone(),
                 overrides: inner.config.plan.overrides.clone(),
-                calendar: calendar::official(),
+                calendar: inner.catalog.days.clone(),
             },
-            preferences: public_preferences(
-                &inner.config.preferences,
-                self.session_verified.load(Ordering::SeqCst),
-            ),
-            records: inner.records.records.clone(),
-            calendar_years: calendar::covered_years().to_vec(),
+            preferences: public_preferences(&inner.config.preferences),
+            records: inner.config.records.clone(),
+            calendar_years: inner.catalog.years.clone(),
+            rules: plan_rules(),
         })
-    }
-
-    pub(crate) fn refresh_schedule(&self) -> io::Result<AppSnapshot> {
-        let mut inner = self.lock()?;
-        inner.records.prune(&today());
-        inner.snapshot.next = compute_next(&inner.config.plan);
-        inner.snapshot.day_kind = current_day_kind(&inner.config.plan);
-        inner.snapshot.calendar_covered = calendar::covered_years()
-            .contains(&today().get(0..4).and_then(|y| y.parse().ok()).unwrap_or(0));
-        drop(inner);
-        self.app_snapshot()
     }
 
     pub(crate) fn millis_until_refresh(&self) -> io::Result<std::time::Duration> {
         let inner = self.lock()?;
         let now = now_time();
         let mut minutes = minutes_until_midnight(&now);
-        if let Some(next) = compute_next(&inner.config.plan)
+        for boundary in ["08:00", "08:30", "17:30", "18:00"] {
+            if now.as_str() < boundary {
+                minutes = minutes.min(minutes_until(&now, boundary).max(1));
+            }
+        }
+        if let Some(next) = compute_next(&inner.config.plan, &inner.catalog)
             && next.date == today()
         {
             minutes = minutes.min(minutes_until(&now, &next.time).max(1));
@@ -310,33 +554,38 @@ impl AppState {
 
     pub(crate) fn set_theme(&self, theme: Theme) -> io::Result<Snapshot> {
         let mut inner = self.lock()?;
-        let result = write_json(&self.appearance_path, &Appearance { theme });
+        let mut config = inner.config.clone();
+        config.theme = theme;
+        let result = persist(&self.paths()?, &config);
         if inner.snapshot.first_launch {
             inner.snapshot.first_launch = false;
             inner.snapshot.storage_warning = result.is_err();
         }
         result?;
+        inner.config = config;
         inner.snapshot.theme = theme;
         inner.snapshot.storage_warning = false;
+        inner.snapshot.config_warning = false;
         self.logger.write("INFO", "外观偏好已保存");
         Ok(inner.snapshot.clone())
     }
 
     pub(crate) fn save_plan(&self, plan: Plan) -> io::Result<AppSnapshot> {
         plan.validate().map_err(io::Error::other)?;
-        // 账号未验证且传输安全未确认前，不允许打开自动执行。
-        if plan.enabled {
-            return Err(io::Error::other("自动执行尚未满足启用条件"));
+        if self.busy.load(Ordering::SeqCst) {
+            return Err(io::Error::other("busy"));
         }
         let mut inner = self.lock()?;
+        if plan.enabled && !inner.config.preferences.verified {
+            return Err(io::Error::other("尚未完成登录验证"));
+        }
         let mut config = inner.config.clone();
         config.plan = plan;
-        write_json(&self.config_path, &config)?;
+        persist(&self.paths()?, &config)?;
         inner.config = config;
         inner.snapshot.enabled = inner.config.plan.enabled;
-        inner.snapshot.next = compute_next(&inner.config.plan);
-        inner.snapshot.day_kind = current_day_kind(&inner.config.plan);
         inner.snapshot.config_warning = false;
+        sync_attendance(&mut inner);
         self.logger.write("INFO", "考勤计划已保存");
         drop(inner);
         self.app_snapshot()
@@ -362,13 +611,18 @@ impl AppState {
             config.preferences.password = password;
         }
         if credentials_changed {
-            self.session_verified.store(false, Ordering::SeqCst);
+            config.preferences.verified = false;
+            if config.plan.enabled {
+                config.plan.enabled = false;
+            }
         }
         config.preferences.autostart = preferences.autostart;
         config.preferences.notifications = preferences.notifications;
-        write_json(&self.config_path, &config)?;
+        persist(&self.paths()?, &config)?;
         inner.config = config;
+        inner.snapshot.enabled = inner.config.plan.enabled;
         inner.snapshot.config_warning = false;
+        sync_attendance(&mut inner);
         self.logger.write("INFO", "服务偏好已保存");
         drop(inner);
         self.app_snapshot()
@@ -376,9 +630,8 @@ impl AppState {
 
     pub(crate) fn clear_records(&self) -> io::Result<AppSnapshot> {
         let mut inner = self.lock()?;
-        let records = RecordFile::default();
-        write_json(&self.records_path, &records)?;
-        inner.records = records;
+        inner.config.records.clear();
+        persist(&self.paths()?, &inner.config)?;
         inner.snapshot.records_warning = false;
         self.logger.write("INFO", "本地执行记录已清空");
         drop(inner);
@@ -398,22 +651,21 @@ impl AppState {
         config.preferences.account = account;
         config.preferences.address = address;
         config.preferences.password = password;
-        write_json(&self.config_path, &config)?;
-        write_json(
-            &self.appearance_path,
-            &Appearance {
-                theme: Theme::System,
-            },
-        )?;
+        config.preferences.verified = inner.config.preferences.verified;
+        config.records = inner.config.records.clone();
+        config.attendance = inner.config.attendance.clone();
+        calendar::sync_calendar(&mut config.calendar, current_year());
+        persist(&self.paths()?, &config)?;
+        inner.catalog = catalog_for(&config);
         inner.config = config;
         inner.snapshot.theme = Theme::System;
         inner.snapshot.enabled = false;
         inner.snapshot.next = None;
-        inner.snapshot.day_kind = current_day_kind(&inner.config.plan);
+        inner.snapshot.day_kind = current_day_kind(&inner.config.plan, &inner.catalog);
         inner.snapshot.storage_warning = false;
         inner.snapshot.config_warning = false;
         inner.snapshot.first_launch = false;
-        self.session_verified.store(false, Ordering::SeqCst);
+        sync_attendance(&mut inner);
         self.logger.write("INFO", "已恢复默认设置并保留账号信息");
         let desktop = inner.snapshot.clone();
         drop(inner);
@@ -427,51 +679,202 @@ impl AppState {
     }
 }
 
-fn public_preferences(
-    preferences: &crate::config::Preferences,
-    verified: bool,
-) -> PublicPreferences {
+fn inner_notify_needed(trigger: Trigger, result: &str) -> bool {
+    trigger != Trigger::Manual && matches!(result, "failed" | "unknown" | "skipped")
+}
+
+fn public_preferences(preferences: &crate::config::Preferences) -> PublicPreferences {
     PublicPreferences {
         address: preferences.address.clone(),
         account: preferences.account.clone(),
         has_password: !preferences.password.is_empty(),
-        verified,
+        verified: preferences.verified,
         autostart: preferences.autostart,
         notifications: preferences.notifications,
     }
 }
 
-fn load_config(path: &Path, first_launch: bool) -> (Config, bool) {
-    match read_json::<Config>(path) {
-        Ok(config) if config.validate().is_ok() => (config, false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound || first_launch => {
-            (Config::default(), false)
-        }
-        _ => {
-            let mut config = Config::default();
-            config.plan.enabled = false;
-            (config, path.exists())
-        }
+fn already_punched(config: &Config, date: &str, shift: attendance::Shift) -> bool {
+    if config.attendance.date != date {
+        return false;
+    }
+    match shift {
+        attendance::Shift::Arrival => config.attendance.arrival.is_some(),
+        attendance::Shift::Departure => config.attendance.departure.is_some(),
     }
 }
 
-fn load_records(path: &Path) -> (RecordFile, bool) {
-    match read_json::<RecordFile>(path) {
-        Ok(mut records) => {
-            records.prune(&today());
-            (records, false)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (RecordFile::default(), false),
-        Err(_) => (RecordFile::default(), true),
+fn today_time(config: &Config, arrival: bool) -> Option<String> {
+    if config.attendance.date != today() {
+        return None;
+    }
+    if arrival {
+        config.attendance.arrival.clone()
+    } else {
+        config.attendance.departure.clone()
     }
 }
 
-fn compute_next(plan: &Plan) -> Option<NextRun> {
-    scheduler::next_run(&today(), &now_time(), plan, &calendar::official())
+fn today_synced(config: &Config) -> Option<String> {
+    if config.attendance.date == today() {
+        config.attendance.synced_at.clone()
+    } else {
+        None
+    }
 }
 
-fn current_day_kind(plan: &Plan) -> &'static str {
-    match calendar::day_kind(&today(), plan, &calendar::official()) {
+fn sync_attendance(inner: &mut Inner) {
+    inner.snapshot.verified = inner.config.preferences.verified;
+    inner.snapshot.arrival = today_time(&inner.config, true);
+    inner.snapshot.departure = today_time(&inner.config, false);
+    inner.snapshot.synced_at = today_synced(&inner.config);
+    inner.snapshot.arrival_card = shift_card(&inner.config, attendance::Shift::Arrival);
+    inner.snapshot.departure_card = shift_card(&inner.config, attendance::Shift::Departure);
+    inner.snapshot.day_kind = current_day_kind(&inner.config.plan, &inner.catalog);
+    inner.snapshot.next = compute_next(&inner.config.plan, &inner.catalog);
+}
+
+fn shift_card(config: &Config, shift: attendance::Shift) -> ShiftCard {
+    let date = today();
+    let actual = if config.attendance.date == date {
+        match shift {
+            attendance::Shift::Arrival => config.attendance.arrival.clone(),
+            attendance::Shift::Departure => config.attendance.departure.clone(),
+        }
+    } else {
+        None
+    };
+    let rule = attendance::rule_for(shift, &config.plan, &date);
+    ShiftCard {
+        planned: attendance::planned_label(rule),
+        status: attendance::card_status_on(shift, &date, &now_time(), rule, actual.as_deref()),
+        actual,
+    }
+}
+
+struct Loaded {
+    config: Config,
+    storage_warning: bool,
+    config_warning: bool,
+    records_warning: bool,
+}
+
+fn persist(paths: &StorePaths, config: &Config) -> io::Result<()> {
+    write_json(&paths.config, config)
+}
+
+fn prune_records(config: &mut Config, today: &str) {
+    let mut records = RecordFile {
+        records: std::mem::take(&mut config.records),
+    };
+    records.prune(today);
+    config.records = records.records;
+}
+
+fn current_year() -> i32 {
+    today()
+        .get(0..4)
+        .and_then(|year| year.parse().ok())
+        .unwrap_or(2026)
+}
+
+fn catalog_for(config: &Config) -> Catalog {
+    calendar::catalog_from(&config.calendar)
+}
+
+fn load_store(paths: &StorePaths, first_launch: bool, logger: &Logger) -> Loaded {
+    let mut storage_warning = false;
+    let mut config_warning = false;
+    let mut records_warning = false;
+    let mut dirty = false;
+    let mut config = match read_json::<serde_json::Value>(&paths.config) {
+        Ok(value) => {
+            let legacy = value.get("theme").is_none() || value.get("calendar").is_none();
+            match serde_json::from_value::<Config>(value) {
+                Ok(mut config) => {
+                    let filled = config::fill_plan_times(&mut config.plan);
+                    dirty = legacy || filled;
+                    if config.validate().is_ok() {
+                        config
+                    } else {
+                        config_warning = true;
+                        Config::default()
+                    }
+                }
+                _ => {
+                    config_warning = true;
+                    Config::default()
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound || first_launch => Config::default(),
+        Err(_) => {
+            config_warning = paths.config.exists();
+            Config::default()
+        }
+    };
+    if dirty || (!paths.config.exists() && (paths.appearance.exists() || paths.records.exists())) {
+        match read_json::<Appearance>(&paths.appearance) {
+            Ok(appearance) => config.theme = appearance.theme,
+            Err(error) if error.kind() == io::ErrorKind::NotFound || !paths.appearance.exists() => {
+            }
+            Err(_) => storage_warning = paths.appearance.exists(),
+        }
+        match read_json::<RecordFile>(&paths.records) {
+            Ok(records) => config.records = records.records,
+            Err(error) if error.kind() == io::ErrorKind::NotFound || !paths.records.exists() => {}
+            Err(_) => records_warning = paths.records.exists(),
+        }
+        dirty = true;
+    }
+    if config_warning {
+        logger.write("WARN", "配置损坏，已恢复默认并关闭自动执行");
+        config.plan.enabled = false;
+    }
+    if records_warning {
+        logger.write("WARN", "执行记录损坏，已重新初始化本地记录");
+    }
+    if storage_warning {
+        logger.write("WARN", "外观偏好损坏，已跟随系统");
+    }
+    dirty |= calendar::sync_calendar(&mut config.calendar, current_year());
+    dirty |= config::fill_plan_times(&mut config.plan);
+    let before = config.records.len();
+    prune_records(&mut config, &today());
+    dirty |= config.records.len() != before;
+    if !first_launch && !config_warning && dirty {
+        if persist(paths, &config).is_ok() && verify_store(paths, &config) {
+            let _ = std::fs::remove_file(&paths.appearance);
+            let _ = std::fs::remove_file(&paths.records);
+            logger.write("INFO", "本地数据已写入 config.json");
+        } else {
+            logger.write("WARN", "本地数据合并未完成，已保留原文件");
+        }
+    }
+    Loaded {
+        config,
+        storage_warning,
+        config_warning,
+        records_warning,
+    }
+}
+
+fn verify_store(paths: &StorePaths, expected: &Config) -> bool {
+    read_json::<Config>(&paths.config).is_ok_and(|saved| saved == *expected)
+}
+
+fn compute_next(plan: &Plan, catalog: &Catalog) -> Option<NextRun> {
+    scheduler::next_run(
+        &today(),
+        &now_time(),
+        plan,
+        &catalog.marks(),
+        &catalog.years,
+    )
+}
+
+fn current_day_kind(plan: &Plan, catalog: &Catalog) -> &'static str {
+    match calendar::day_kind(&today(), plan, &catalog.marks()) {
         calendar::DayKind::Work => "work",
         calendar::DayKind::Rest => "rest",
         calendar::DayKind::Holiday => "holiday",
@@ -563,7 +966,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("notlate-test-{}", std::process::id()));
         fs::create_dir(&dir)?;
         let state = AppState::load_in(&dir, &dir, &dir.join("logs"));
-        assert!(!state.appearance_path.exists());
+        assert!(!state.paths()?.config.exists());
         assert!(state.snapshot()?.first_launch);
         assert_eq!(state.snapshot()?.theme, Theme::System);
         assert!(!state.set_theme(Theme::System)?.first_launch);
@@ -579,23 +982,43 @@ mod tests {
                 "recordsWarning": false,
                 "enabled": false,
                 "next": null,
-                "dayKind": current_day_kind(&Plan::default()),
-                "calendarCovered": calendar::covered_years()
-                    .contains(&today().get(0..4).and_then(|y| y.parse().ok()).unwrap_or(0)),
+                "dayKind": current_day_kind(&Plan::default(), &calendar::builtin_catalog()),
+                "calendarCovered": calendar::builtin_catalog().year_covered(&today()),
+                "verified": false,
+                "arrival": null,
+                "departure": null,
+                "syncedAt": null,
+                "arrivalCard": {
+                    "planned": "08:25",
+                    "actual": null,
+                    "status": if now_time().as_str() < "08:00" {
+                        "early"
+                    } else if now_time().as_str() < "08:30" {
+                        "pending"
+                    } else {
+                        "missed"
+                    }
+                },
+                "departureCard": {
+                    "planned": "17:31",
+                    "actual": null,
+                    "status": if now_time().as_str() < "17:30" { "early" } else { "pending" }
+                },
                 "version": env!("CARGO_PKG_VERSION"),
                 "page": "settings"
             })
         );
-        fs::remove_file(&state.appearance_path)?;
-        fs::create_dir(&state.appearance_path)?;
+        let config = state.paths()?.config;
+        fs::remove_file(&config)?;
+        fs::create_dir(&config)?;
         assert!(state.set_theme(Theme::Light).is_err());
         assert_eq!(state.snapshot()?.theme, Theme::Dark);
-        fs::remove_dir(&state.appearance_path)?;
-        fs::write(&state.appearance_path, br#"{"theme":"unexpected"}"#)?;
+        fs::remove_dir(&config)?;
+        fs::write(&config, br#"{"theme":"unexpected"}"#)?;
         let state = AppState::load_in(&dir, &dir, &dir.join("logs"));
-        assert!(state.snapshot()?.storage_warning);
+        assert!(state.snapshot()?.config_warning);
         assert_eq!(state.snapshot()?.theme, Theme::System);
-        assert!(!state.set_theme(Theme::Light)?.storage_warning);
+        assert!(!state.set_theme(Theme::Light)?.config_warning);
         fs::remove_dir_all(dir)
     }
 
@@ -615,8 +1038,24 @@ mod tests {
         };
         state.save_plan(plan.clone())?;
         plan.enabled = true;
-        assert!(state.save_plan(plan).is_err());
-        assert!(state.run_due(Trigger::Startup)?.records.is_empty());
+        assert!(state.save_plan(plan.clone()).is_err());
+        assert!(state.take_due(Trigger::Startup)?.0.records.is_empty());
+        state.apply_outcome(&crate::enterprise::Outcome {
+            verified: true,
+            submitted: false,
+            webview_created: true,
+            code: "AUTH_OK",
+            message: "已验证".into(),
+            page: Some("portal"),
+            arrival: Some("08:24".into()),
+            departure: None,
+            credential_invalid: false,
+        })?;
+        state.save_plan(plan)?;
+        let loaded = AppState::load_in(&dir, &dir, &dir.join("logs"));
+        assert!(loaded.snapshot()?.verified);
+        assert_eq!(loaded.snapshot()?.arrival.as_deref(), Some("08:24"));
+        assert!(loaded.snapshot()?.enabled);
         let loaded = AppState::load_in(&dir, &dir, &dir.join("logs"));
         assert_eq!(
             serde_json::to_value(loaded.app_snapshot()?)?["plan"]["times"]["arrival"],
@@ -642,6 +1081,7 @@ mod tests {
         assert_eq!(snapshot["preferences"]["hasPassword"], true);
         assert!(snapshot["preferences"].get("password").is_none());
         assert!(!snapshot.to_string().contains("local-only"));
+        assert_eq!(state.stored_password()?, "local-only");
         let saved = fs::read_to_string(dir.join("config.json"))?;
         assert!(saved.contains("local-only"));
         state.reset_settings()?;
@@ -650,6 +1090,63 @@ mod tests {
         assert_eq!(snapshot["preferences"]["account"], "demo");
         assert_eq!(snapshot["preferences"]["hasPassword"], true);
         assert!(!snapshot.to_string().contains("local-only"));
+        fs::remove_dir_all(dir)
+    }
+
+    #[test]
+    fn migrates_legacy_files_into_config_without_overwriting_overrides() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("notlate-migrate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        fs::write(
+            dir.join("config.json"),
+            br#"{
+              "plan": {
+                "enabled": false,
+                "times": {
+                  "arrival": { "mode": "fixed", "start": null },
+                  "departure": { "mode": "fixed", "start": null }
+                },
+                "triggers": {
+                  "arrival": { "enabled": true, "timer": true, "startup": true, "wake": true },
+                  "departure": { "enabled": true, "timer": true, "startup": true, "wake": true }
+                },
+                "overrides": { "2027-01-13": { "kind": "rest" } }
+              },
+              "preferences": {
+                "address": "http://neis.ffcs.cn/",
+                "account": "demo",
+                "password": "local-only",
+                "autostart": false,
+                "notifications": true
+              }
+            }"#,
+        )?;
+        fs::write(dir.join("appearance.json"), br#"{"theme":"dark"}"#)?;
+        let date = today();
+        fs::write(
+            dir.join("records.json"),
+            format!(
+                r#"{{"records":[{{"id":"1","date":"{date}","executedAt":"{date}T08:12:00+08:00","shift":"arrival","trigger":"timer","result":"success","reason":null}}]}}"#
+            ),
+        )?;
+        let state = AppState::load_in(&dir, &dir, &dir.join("logs"));
+        let snapshot = serde_json::to_value(state.app_snapshot()?)?;
+        assert_eq!(snapshot["theme"], "dark");
+        assert_eq!(snapshot["preferences"]["account"], "demo");
+        assert_eq!(snapshot["preferences"]["hasPassword"], true);
+        assert!(!snapshot.to_string().contains("local-only"));
+        assert_eq!(snapshot["plan"]["overrides"]["2027-01-13"]["kind"], "rest");
+        assert_eq!(snapshot["records"].as_array().map(Vec::len), Some(1));
+        assert_eq!(snapshot["plan"]["calendar"]["2026-01-01"]["name"], "元旦");
+        assert_eq!(snapshot["calendarYears"], serde_json::json!([2026, 2027]));
+        let saved = fs::read_to_string(dir.join("config.json"))?;
+        assert!(saved.contains("\"theme\""));
+        assert!(saved.contains("\"calendar\""));
+        assert!(saved.contains("\"records\""));
+        assert!(saved.contains("local-only"));
+        assert!(!dir.join("appearance.json").exists());
+        assert!(!dir.join("records.json").exists());
         fs::remove_dir_all(dir)
     }
 }

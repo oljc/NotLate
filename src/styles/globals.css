@@ -21,13 +21,19 @@
 
 @layer base {
   :root {
-    --panel-radius: 12px;
+    --panel-radius: 13px;
+    --tray-radius: 24px;
+    --main-radius: 24px;
+    --titlebar-safe: 0px;
     --theme-duration: 280ms;
-    --control: #fff;
-    --elevated: #fff;
-    --glass: var(--surface);
-    --canvas: var(--background);
-    --float-shadow: 0 8px 28px #18181b1a, 0 1px 4px #18181b0f;
+    --control: rgb(236 239 244 / 60%);
+    --elevated: rgb(244 246 249 / 93%);
+    --glass: rgb(232 236 242 / 45%);
+    --sidebar: rgb(232 236 242 / 35%);
+    --canvas: rgb(226 230 236 / 12%);
+    --shell: rgb(226 230 236 / 12%);
+    --edge-highlight: rgb(255 255 255 / 14%);
+    --float-shadow: 0 10px 32px #18181b14, 0 1px 3px #18181b0d;
     --primary: #165dff;
     --background: #fafafa;
     --foreground: #18181b;
@@ -38,6 +44,7 @@
     --success: #16a34a;
     --warning: #d97706;
     --destructive: #dc2626;
+    --scrollbar-thumb: rgb(24 24 27 / 28%);
     color-scheme: light dark;
     color: var(--foreground);
     -webkit-font-smoothing: antialiased;
@@ -53,9 +60,14 @@
   }
 
   :root.dark {
-    --control: #353539;
-    --elevated: #303034;
-    --float-shadow: 0 8px 28px #0005, 0 1px 4px #0002;
+    --control: rgb(48 50 56 / 60%);
+    --elevated: rgb(42 44 50 / 93%);
+    --glass: rgb(42 44 50 / 45%);
+    --sidebar: rgb(42 44 50 / 35%);
+    --canvas: rgb(22 24 30 / 12%);
+    --shell: rgb(22 24 30 / 12%);
+    --edge-highlight: rgb(255 255 255 / 10%);
+    --float-shadow: 0 10px 32px #0004, 0 1px 3px #0002;
     --background: #18181b;
     --foreground: #fafafa;
     --muted-foreground: #a1a1aa;
@@ -65,6 +77,7 @@
     --success: #4ade80;
     --warning: #fbbf24;
     --destructive: #f87171;
+    --scrollbar-thumb: rgb(250 250 250 / 28%);
   }
 
   html,
@@ -80,42 +93,153 @@
 
   #root {
     min-height: 100vh;
-    background: var(--canvas);
+    background: var(--shell);
     transition: background-color var(--theme-duration);
   }
 
-  :root[data-os="macos"] .workspace {
-    padding-top: 28px;
+  :root[data-window="main"],
+  :root[data-window="tray"] {
+    --shell: rgb(226 230 236 / 12%);
+    --sidebar: rgb(232 236 242 / 35%);
+    --glass: rgb(232 236 242 / 45%);
+    --control: rgb(236 239 244 / 60%);
+  }
+
+  :root[data-window="main"].dark,
+  :root[data-window="tray"].dark {
+    --shell: rgb(22 24 30 / 12%);
+    --sidebar: rgb(42 44 50 / 35%);
+    --glass: rgb(42 44 50 / 45%);
+    --control: rgb(48 50 56 / 60%);
+  }
+
+  :root[data-os="macos"][data-window="main"] {
+    --titlebar-safe: 36px;
   }
 
   :root[data-window="tray"],
   :root[data-window="tray"] body,
   :root[data-window="tray"] #root {
-    border-radius: 12px;
+    min-height: 0;
+    height: auto;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  *:hover,
+  *:focus-within {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: transparent;
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+
+  *:hover::-webkit-scrollbar-thumb,
+  *:focus-within::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    background-clip: padding-box;
+  }
+
+  .titlebar-safe {
+    height: var(--titlebar-safe);
+  }
+
+  :root[data-window="main"],
+  :root[data-window="main"] body,
+  :root[data-window="main"] #root {
+    border-radius: var(--main-radius);
     overflow: hidden;
+  }
+
+  :root[data-window="main"] #root {
+    box-shadow: inset 0 0.5px 0 var(--edge-highlight);
+  }
+
+  :root[data-window="tray"],
+  :root[data-window="tray"] body,
+  :root[data-window="tray"] #root {
+    border-radius: var(--tray-radius);
+    overflow: hidden;
+  }
+
+  :root[data-window="tray"] #root {
+    overflow: auto;
+    box-shadow: inset 0 0.5px 0 var(--edge-highlight);
   }
 
   :root,
   .surface,
+  .sidebar,
   .floating-layer,
-  .field {
+  .field,
+  .field-group {
     transition:
       background-color var(--theme-duration),
       color var(--theme-duration);
   }
 
-  @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
-    :root {
-      --canvas: rgb(246 247 250 / 34%);
-      --glass: rgb(255 255 255 / 74%);
-      --control: rgb(255 255 255 / 82%);
-      --elevated: rgb(255 255 255 / 96%);
+  :root[data-reduced-transparency],
+  :root[data-reduced-transparency][data-window="main"],
+  :root[data-reduced-transparency][data-window="tray"] {
+    --canvas: var(--background);
+    --shell: var(--background);
+    --glass: var(--surface);
+    --sidebar: var(--surface);
+    --control: #eef0f4;
+    --elevated: #f4f6f8;
+    --edge-highlight: transparent;
+  }
+
+  :root[data-reduced-transparency].dark,
+  :root[data-reduced-transparency][data-window="main"].dark,
+  :root[data-reduced-transparency][data-window="tray"].dark {
+    --canvas: var(--background);
+    --shell: var(--background);
+    --glass: var(--surface);
+    --sidebar: var(--surface);
+    --control: #353539;
+    --elevated: #303034;
+    --edge-highlight: transparent;
+  }
+
+  @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+    :root,
+    :root[data-window="main"],
+    :root[data-window="tray"] {
+      --canvas: var(--background);
+      --shell: var(--background);
+      --glass: var(--surface);
+      --sidebar: var(--surface);
+      --control: #eef0f4;
+      --elevated: #f4f6f8;
+      --edge-highlight: transparent;
     }
-    :root.dark {
-      --canvas: rgb(16 16 20 / 38%);
-      --glass: rgb(255 255 255 / 9%);
-      --control: rgb(255 255 255 / 13%);
-      --elevated: rgb(44 44 48 / 96%);
+    :root.dark,
+    :root[data-window="main"].dark,
+    :root[data-window="tray"].dark {
+      --canvas: var(--background);
+      --shell: var(--background);
+      --glass: var(--surface);
+      --sidebar: var(--surface);
+      --control: #353539;
+      --elevated: #303034;
+      --edge-highlight: transparent;
     }
   }
 
@@ -149,29 +273,38 @@
     container: page / inline-size;
   }
 
-  .page-body > .stack > :is(.surface, .two-col) {
-    animation: section-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) 45ms backwards;
-  }
-
-  .page-body > .stack > :nth-child(2) {
-    animation-delay: 90ms;
-  }
-  .page-body > .stack > :nth-child(3) {
-    animation-delay: 135ms;
-  }
-  .page-body > .stack > :nth-child(4) {
-    animation-delay: 180ms;
-  }
-
-  .surface {
+  .surface,
+  .sidebar {
     background: var(--glass);
     border-radius: var(--panel-radius);
     min-width: 0;
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 42%);
+    box-shadow: inset 0 0.5px 0 var(--edge-highlight);
   }
 
-  :root.dark .surface {
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
+  .sidebar {
+    background: var(--sidebar);
+  }
+
+  .page-body > .stack > .surface {
+    animation: section-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+
+  .page-body > .stack > :nth-child(2) {
+    animation-delay: 40ms;
+  }
+  .page-body > .stack > :nth-child(3) {
+    animation-delay: 80ms;
+  }
+  .page-body > .stack > :nth-child(4) {
+    animation-delay: 120ms;
+  }
+
+  .calendar-grid {
+    min-height: 19.5rem;
+  }
+
+  .scroll-page {
+    scrollbar-gutter: stable;
   }
 
   .section-title {
@@ -192,29 +325,44 @@
     }
   }
 
-  .field {
-    @apply h-9 w-full min-w-0 rounded-lg bg-control px-3 text-[13px] tabular-nums placeholder:text-muted-foreground disabled:opacity-55;
+  .field,
+  .field-group {
+    @apply h-9 w-full min-w-0 rounded-lg bg-control text-[13px] tabular-nums;
   }
 
-  .field:focus-within {
+  .field {
+    @apply px-3 placeholder:text-muted-foreground disabled:opacity-55;
+  }
+
+  .field-group {
+    @apply flex items-center gap-1 px-2.5;
+  }
+
+  .field-group-icon {
+    @apply pointer-events-none shrink-0 text-muted-foreground;
+  }
+
+  .field-group-input {
+    @apply h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground;
+  }
+
+  .field:focus-within,
+  .field:focus,
+  .field-group:focus-within {
     box-shadow: 0 0 0 2px var(--primary-text);
     outline: none;
   }
 
+  .field-group-invalid {
+    box-shadow: 0 0 0 1px var(--destructive);
+  }
+
   .icon-button {
-    @apply inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 enabled:hover:bg-foreground/7 enabled:hover:text-foreground disabled:opacity-40;
+    @apply inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-[color,background-color] duration-150 enabled:hover:bg-foreground/7 enabled:hover:text-foreground enabled:active:bg-foreground/10 disabled:opacity-40;
   }
 
   .icon-button svg {
-    transition: scale 160ms;
-  }
-
-  .icon-button:enabled:hover svg {
-    scale: 1.06;
-  }
-
-  .icon-button:enabled:active svg {
-    scale: 0.9;
+    display: block;
   }
 
   .floating-layer {
@@ -266,6 +414,5 @@
     transition-duration: 0s;
     animation: none;
     scroll-behavior: auto;
-    scale: none;
   }
 }

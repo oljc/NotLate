@@ -1,15 +1,16 @@
 import { Sunrise, Sunset } from 'lucide-react'
-import { useId } from 'react'
-import { SHIFT_LABEL, SHIFTS, type TimeRule, type Times } from './model'
+import { useRef } from 'react'
+import {
+  defaultRules,
+  type PlanRules,
+  SHIFT_LABEL,
+  SHIFTS,
+  type TimeRule,
+  type Times,
+} from './model'
 import { Segments } from './Segments'
 import { TimePicker } from './TimePicker'
-import { validateTime } from './time'
-
-type Draft = { rule: TimeRule; error: string | null; checked: boolean }
-export type Editing = {
-  drafts: Record<string, Draft>
-  setDraft: (key: string, draft: Draft | null) => void
-}
+import { defaultStart, rangeFromFixed, shiftBounds, validateTime } from './time'
 
 const MODES = [
   ['fixed', '固定时间'],
@@ -20,41 +21,37 @@ export function TimeFields({
   times,
   onChange,
   date = '',
-  editing,
   disabled,
+  rules = defaultRules,
+  showRuleHint = true,
 }: {
   times: Times
   onChange: (times: Times) => void
   date?: string
-  editing: Editing
   disabled: boolean
+  rules?: PlanRules
+  showRuleHint?: boolean
 }) {
-  const id = useId()
+  const history = useRef<Record<string, { fixed?: TimeRule; range?: TimeRule }>>({})
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className={date ? 'flex flex-col gap-3' : 'two-col'}>
       {SHIFTS.map(shift => {
         const label = SHIFT_LABEL[shift]
         const Icon = shift === 'arrival' ? Sunrise : Sunset
         const key = `${date}:${shift}`
-        const draft = editing.drafts[key]
-        const rule = draft?.rule ?? times[shift]
-        const error = draft?.checked && draft.error
-        const errorId = error ? `${id}-${shift}` : undefined
-        const start = rule.start ?? ''
+        const rule = times[shift]
+        const bounds = shiftBounds(shift, rules)
+        const start = rule.start ?? defaultStart(shift, rules)
+        const remembered = history.current[key] ?? {}
+        if (rule.mode === 'fixed') remembered.fixed = rule
+        else remembered.range = rule
+        history.current[key] = remembered
 
-        function update(next: TimeRule, commit: boolean) {
+        function commit(next: TimeRule) {
           if (disabled) return
-          const result = validateTime(shift, next)
-          if (!commit || 'error' in result) {
-            editing.setDraft(key, {
-              rule: next,
-              checked: commit,
-              error: 'error' in result ? result.error : null,
-            })
-            return
-          }
-          editing.setDraft(key, null)
+          const result = validateTime(shift, next, rules)
+          if ('error' in result) return
           const current = times[shift]
           const value = result.value
           if (value.mode === current.mode && value.start === current.start) {
@@ -62,12 +59,6 @@ export function TimeFields({
               return
           }
           onChange({ ...times, [shift]: value })
-        }
-
-        const picker = {
-          disabled,
-          errorId,
-          onRevert: () => editing.setDraft(key, null),
         }
 
         return (
@@ -83,45 +74,74 @@ export function TimeFields({
                 value={rule.mode}
                 disabled={disabled}
                 onSelect={mode => {
-                  if (mode === 'fixed') update({ mode, start }, true)
-                  else
-                    editing.setDraft(key, {
-                      rule: { mode, start, end: '' },
-                      checked: false,
-                      error: '请填写结束时间',
-                    })
+                  if (mode === rule.mode) return
+                  if (mode === 'fixed') {
+                    commit(remembered.fixed ?? { mode: 'fixed', start })
+                    return
+                  }
+                  commit(remembered.range ?? rangeFromFixed(shift, start, rules))
                 }}
               />
             </div>
             <div className="flex items-center gap-1.5">
               <TimePicker
-                {...picker}
                 label={`${label}${rule.mode === 'range' ? '开始' : ''}时间`}
                 value={start}
-                onEdit={(value, commit) => update({ ...rule, start: value }, commit)}
+                min={bounds.min}
+                max={
+                  rule.mode === 'range' && rule.end
+                    ? rule.end > bounds.min
+                      ? addBound(rule.end, -1, bounds.min)
+                      : bounds.min
+                    : bounds.max
+                }
+                disabled={disabled}
+                errorId={undefined}
+                onChange={value =>
+                  commit(
+                    rule.mode === 'range'
+                      ? { ...rule, start: value }
+                      : { mode: 'fixed', start: value },
+                  )
+                }
               />
               {rule.mode === 'range' && (
                 <>
                   <span className="text-muted-foreground">–</span>
                   <TimePicker
-                    {...picker}
                     label={`${label}结束时间`}
                     value={rule.end}
-                    onEdit={(value, commit) => update({ ...rule, end: value }, commit)}
+                    min={addBound(start, 1, bounds.max)}
+                    max={bounds.max}
+                    disabled={disabled}
+                    errorId={undefined}
+                    onChange={value => commit({ ...rule, end: value })}
                   />
                 </>
               )}
             </div>
-            {error ? (
-              <p id={errorId} role="alert" className="text-xs text-destructive">
-                {error}
-              </p>
-            ) : (
+            {(showRuleHint ||
+              (shift === 'departure' &&
+                rules.season === null &&
+                start >= '17:30' &&
+                start < '18:00')) && (
               <p className="text-[11px] text-muted-foreground tabular-nums">
-                {shift === 'arrival' ? '08:00 起，须早于 08:30' : '冬季 17:30 起 · 夏季 18:00 起'}
-                {shift === 'departure' && start >= '17:30' && start < '18:00' && (
-                  <span className="ml-1 text-warning">仅冬季</span>
-                )}
+                {showRuleHint &&
+                  (shift === 'arrival'
+                    ? `${bounds.min} 起，须早于 08:30`
+                    : rules.season === 'summer'
+                      ? `${bounds.min} 起`
+                      : rules.season === 'winter'
+                        ? `${bounds.min} 起`
+                        : '冬季 17:30 起 · 夏季 18:00 起')}
+                {shift === 'departure' &&
+                  rules.season === null &&
+                  start >= '17:30' &&
+                  start < '18:00' && (
+                    <span className={showRuleHint ? 'ml-1 text-warning' : 'text-warning'}>
+                      仅冬季
+                    </span>
+                  )}
               </p>
             )}
           </div>
@@ -129,4 +149,13 @@ export function TimeFields({
       })}
     </div>
   )
+}
+
+function addBound(value: string, delta: number, fallback: string): string {
+  const hours = Number(value.slice(0, 2))
+  const minutes = Number(value.slice(3))
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return fallback
+  const total = hours * 60 + minutes + delta
+  if (total < 0 || total > 23 * 60 + 59) return fallback
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
 }

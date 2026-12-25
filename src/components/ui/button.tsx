@@ -8,7 +8,7 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default: 'bg-primary text-primary-foreground enabled:hover:bg-primary/90',
-        ghost: 'text-muted-foreground enabled:hover:bg-surface enabled:hover:text-foreground',
+        ghost: 'text-muted-foreground enabled:hover:bg-foreground/6 enabled:hover:text-foreground',
       },
     },
     defaultVariants: { variant: 'default' },
