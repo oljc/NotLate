@@ -6,65 +6,218 @@ on:
       - "v*.*.*"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
+    name: Build (${{ matrix.rust_target }})
+
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-15
-            args: --target aarch64-apple-darwin --bundles dmg
             rust_target: aarch64-apple-darwin
-          - platform: macos-15
-            args: --target x86_64-apple-darwin --bundles dmg
+            bundle: dmg
+            asset_name: NotLate-macos-arm64.dmg
+
+          - platform: macos-15-intel
             rust_target: x86_64-apple-darwin
+            bundle: dmg
+            asset_name: NotLate-macos-x64.dmg
+
           - platform: windows-2022
-            args: --bundles nsis
             rust_target: x86_64-pc-windows-msvc
+            bundle: nsis
+            asset_name: NotLate-windows-x64.exe
+
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 45
+
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
           version: 12.30.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.100.1"
           targets: ${{ matrix.rust_target }}
           components: rustfmt, clippy
+
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+
       - name: Check and test
         run: |
           pnpm check
           pnpm test
-      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb
+
+      - name: Build application
+        run: >
+          pnpm exec tauri build
+          --target ${{ matrix.rust_target }}
+          --bundles ${{ matrix.bundle }}
+          -- --locked
+
+      - name: Prepare release asset
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          BUNDLE: ${{ matrix.bundle }}
+          ASSET_NAME: ${{ matrix.asset_name }}
+        run: |
+          set -euo pipefail
+
+          bundle_dir="src-tauri/target/${RUST_TARGET}/release/bundle/${BUNDLE}"
+
+          if [[ "$BUNDLE" == "dmg" ]]; then
+            extension="dmg"
+          else
+            extension="exe"
+          fi
+
+          if [[ ! -d "$bundle_dir" ]]; then
+            echo "::error::Bundle directory not found: $bundle_dir"
+            exit 1
+          fi
+
+          shopt -s nullglob
+          files=("$bundle_dir"/*."$extension")
+
+          if [[ "${#files[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one installer, found ${#files[@]}"
+            exit 1
+          fi
+
+          mkdir -p dist-release
+          cp "${files[0]}" "dist-release/${ASSET_NAME}"
+
+          ls -lh dist-release
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: NotLate ${{ github.ref_name }}
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
-      - name: Write SHA-256 checksums
+          name: release-${{ matrix.rust_target }}
+          path: dist-release/${{ matrix.asset_name }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+
+  release:
+    name: Create draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    permissions:
+      contents: write
+      actions: read
+
+    steps:
+      - name: Download build artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p dist-release
+
+          gh run download "${GITHUB_RUN_ID}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern "release-*" \
+            --dir dist-release
+
+          for asset in \
+            NotLate-macos-arm64.dmg \
+            NotLate-macos-x64.dmg \
+            NotLate-windows-x64.exe
+          do
+            matches=()
+
+            while IFS= read -r -d '' file; do
+              matches+=("$file")
+            done < <(
+              find dist-release \
+                -mindepth 2 \
+                -type f \
+                -name "$asset" \
+                -print0
+            )
+
+            if [[ "${#matches[@]}" -ne 1 ]]; then
+              echo "::error::Expected exactly one $asset"
+              exit 1
+            fi
+
+            mv "${matches[0]}" "dist-release/$asset"
+          done
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist-release
         shell: bash
         run: |
-          mkdir -p checksums
-          if command -v shasum >/dev/null; then
-            find src-tauri/target -type f \( -name "*.dmg" -o -name "*.exe" \) -print0 |
-              xargs -0 -I{} shasum -a 256 "{}" >> checksums/SHA256SUMS
+          set -euo pipefail
+
+          sha256sum \
+            NotLate-macos-arm64.dmg \
+            NotLate-macos-x64.dmg \
+            NotLate-windows-x64.exe \
+            > SHA256SUMS.txt
+
+          sha256sum --check SHA256SUMS.txt
+
+          cat SHA256SUMS.txt
+
+      - name: Create or update draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          if gh release view "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json isDraft \
+            > release.json 2>/dev/null
+          then
+            if [[ "$(jq -r '.isDraft' release.json)" != "true" ]]; then
+              echo "::error::Refusing to overwrite a published release"
+              exit 1
+            fi
           else
-            find src-tauri/target -type f \( -name "*.dmg" -o -name "*.exe" \) -print0 |
-              xargs -0 -I{} sha256sum "{}" >> checksums/SHA256SUMS
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "NotLate $RELEASE_TAG" \
+              --draft \
+              --generate-notes
           fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: checksums-${{ matrix.platform }}-${{ matrix.rust_target }}
-          path: checksums/SHA256SUMS
+
+          gh release upload "$RELEASE_TAG" \
+            dist-release/NotLate-macos-arm64.dmg \
+            dist-release/NotLate-macos-x64.dmg \
+            dist-release/NotLate-windows-x64.exe \
+            dist-release/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+          echo "Draft release is ready for review."

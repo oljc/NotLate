@@ -160,7 +160,7 @@ Rust 统一主题偏好及生效状态，CSS Variables 扩展 shadcn/ui 令牌�
 
 macOS 13+ ARM64/x64 分别 DMG；Windows 10 22H2+ x64 NSIS EXE。无 Universal、MSI、Linux、Windows ARM64/32 位或商店分发。Windows 10 常规支持已结束，兼容不代表安全推荐。
 
-GitHub Actions + tauri-apps/tauri-action，版本 Tag 触发检查、测试、分平台构建，上传 Releases 草稿及 SHA-256 校验值，人工验收后发布。普通提交不完整打包；不引入独立 CI/CD 平台。示例命名 NotLate_1.0.0_macos_arm64.dmg、NotLate_1.0.0_macos_x64.dmg、NotLate_1.0.0_windows_x64.exe。V1.0 手动下载更新，设置提供版本、仓库及 Releases 链接。
+GitHub Actions 在版本 Tag 触发检查、测试与分平台构建，统一安装包名称为 `NotLate-macos-arm64.dmg`、`NotLate-macos-x64.dmg`、`NotLate-windows-x64.exe`，并上传 Releases 草稿及 `SHA256SUMS.txt`，人工验收后发布。普通提交不完整打包；不引入独立 CI/CD 平台。安装包内部仍保留真实版本信息。V1.0 手动下载更新，设置提供版本、仓库及 Releases 链接。
 
 macOS Ad-hoc 签名、不公证；Windows 无商业签名。不购买证书、不上架商店。SHA-256 不能替代可信签名；企业设备可能禁止安装，遵守安全策略，不关闭系统保护。Runner、额度、安装包实际兼容性待验证。
 
