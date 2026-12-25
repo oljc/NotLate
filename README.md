@@ -167,7 +167,7 @@ pnpm exec tauri build --bundles nsis -- --locked
 
 ### 版本发布
 
-推送 `vX.Y.Z` 格式的 Git Tag，触发 [Release Workflow](.github/workflows/release.yml)，生成安装包、SHA-256 校验文件及草稿 Release，经确认后正式发布。
+推送 `vX.Y.Z` 格式的 Git Tag，触发 [Release Workflow](.github/workflows/release.yml)。macOS Apple Silicon、macOS Intel 与 Windows x64 全部构建成功后，才会生成统一命名的安装包、`SHA256SUMS.txt` 和草稿 Release，经确认后正式发布。若已有 Tag 需要按当前流程重建草稿，可在 Actions 中手动运行该 Workflow 并指定 Tag。
 
 </details>
 

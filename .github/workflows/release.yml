@@ -4,13 +4,22 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild (vX.Y.Z)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -36,11 +45,22 @@ jobs:
             asset_name: NotLate-windows-x64.exe
 
     runs-on: ${{ matrix.platform }}
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
-      - name: Checkout
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag: $RELEASE_TAG"
+            exit 1
+          fi
+
+      - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
@@ -102,6 +122,7 @@ jobs:
 
           if [[ "${#files[@]}" -ne 1 ]]; then
             echo "::error::Expected exactly one installer, found ${#files[@]}"
+            printf '%s\n' "${files[@]}"
             exit 1
           fi
 
@@ -124,13 +145,19 @@ jobs:
     name: Create draft release
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     permissions:
       contents: write
       actions: read
 
     steps:
+      - name: Checkout workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
       - name: Download build artifacts
         shell: bash
         env:
@@ -164,6 +191,7 @@ jobs:
 
             if [[ "${#matches[@]}" -ne 1 ]]; then
               echo "::error::Expected exactly one $asset"
+              find dist-release -type f -print
               exit 1
             fi
 
@@ -186,11 +214,20 @@ jobs:
 
           cat SHA256SUMS.txt
 
+      - name: Render release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch --force --tags origin
+          bash .github/scripts/render-release-notes.sh "$RELEASE_TAG" release-notes.md
+          cat release-notes.md
+
       - name: Create or update draft release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
 
@@ -203,14 +240,48 @@ jobs:
               echo "::error::Refusing to overwrite a published release"
               exit 1
             fi
+
+            gh release edit "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "NotLate $RELEASE_TAG" \
+              --notes-file release-notes.md \
+              --draft
           else
             gh release create "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --verify-tag \
               --title "NotLate $RELEASE_TAG" \
-              --draft \
-              --generate-notes
+              --notes-file release-notes.md \
+              --draft
           fi
+
+          expected=(
+            NotLate-macos-arm64.dmg
+            NotLate-macos-x64.dmg
+            NotLate-windows-x64.exe
+            SHA256SUMS.txt
+          )
+
+          while IFS= read -r asset; do
+            keep=false
+            for name in "${expected[@]}"; do
+              if [[ "$asset" == "$name" ]]; then
+                keep=true
+                break
+              fi
+            done
+            if [[ "$keep" == "false" ]]; then
+              echo "Removing stale draft asset: $asset"
+              gh release delete-asset "$RELEASE_TAG" "$asset" \
+                --repo "$GITHUB_REPOSITORY" \
+                --yes
+            fi
+          done < <(
+            gh release view "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --json assets \
+              --jq '.assets[].name'
+          )
 
           gh release upload "$RELEASE_TAG" \
             dist-release/NotLate-macos-arm64.dmg \
@@ -219,5 +290,27 @@ jobs:
             dist-release/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
             --clobber
+
+          mapfile -t uploaded < <(
+            gh release view "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --json assets \
+              --jq '.assets[].name' \
+              | sort
+          )
+
+          printf '%s\n' "${uploaded[@]}"
+
+          if [[ "${#uploaded[@]}" -ne 4 ]]; then
+            echo "::error::Draft release must contain exactly 4 assets"
+            exit 1
+          fi
+
+          for name in "${expected[@]}"; do
+            if ! printf '%s\n' "${uploaded[@]}" | grep -Fxq "$name"; then
+              echo "::error::Missing draft asset: $name"
+              exit 1
+            fi
+          done
 
           echo "Draft release is ready for review."
