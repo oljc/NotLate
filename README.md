@@ -16,7 +16,7 @@
 
 [下载安装](#下载安装) · [功能特性](#功能特性) · [界面预览](#界面预览) · [快速上手](#快速上手)
 
-<img src="docs/assets/readme/hero.webp" width="100%" alt="NotLate 产品界面">
+<img src="docs/assets/readme/banner.webp" width="100%" alt="NotLate 产品界面">
 
 </div>
 
