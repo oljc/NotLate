@@ -23,6 +23,7 @@ import {
   type DesktopSnapshot,
   desktopSnapshot,
   hidePanel,
+  invokeCode,
   openPage,
   quitApp,
   refreshAttendance,
@@ -410,7 +411,14 @@ function Panel({
               setError('')
               void appSnapshot()
                 .then(current => savePlan({ ...current.plan, enabled: value }))
-                .catch(() => setError(value ? '请先完成登录验证。' : '无法更新自动执行。'))
+                .then(next => onSnapshot?.(next))
+                .catch(err => {
+                  setError(
+                    value && invokeCode(err) === 'VALIDATION'
+                      ? '请先完成登录验证。'
+                      : '无法更新自动执行。',
+                  )
+                })
             }}
           />
         </div>

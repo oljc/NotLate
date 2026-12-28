@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-li
 import { useState } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import type { DesktopSnapshot } from '@/lib/ipc'
+import type { AppSnapshot, DesktopSnapshot } from '@/lib/ipc'
 import { orbitProgress } from './TimeOrbit'
 import { Tray } from './Tray'
 import { usePanelClock } from './usePanelClock'
@@ -274,6 +274,87 @@ it('重新聚焦时立刻重算进度和下一次绝对时间，不自动请求�
   fireEvent.focus(window)
   expect(screen.getByText('明天 08:12')).toBeDefined()
   expect(ipc).not.toHaveBeenCalled()
+})
+
+it('已验证时切换自动执行会保存计划，非校验错误不误报未登录', async () => {
+  const verified: DesktopSnapshot = { ...snapshot, verified: true }
+  const app: AppSnapshot = {
+    ...verified,
+    plan: {
+      enabled: false,
+      times: {
+        arrival: { mode: 'fixed', start: '08:25' },
+        departure: { mode: 'fixed', start: '17:31' },
+      },
+      triggers: {
+        arrival: { enabled: true, timer: true, startup: true, wake: true },
+        departure: { enabled: true, timer: true, startup: true, wake: true },
+      },
+      overrides: {},
+      calendar: {},
+    },
+    preferences: {
+      address: 'http://neis.ffcs.cn/',
+      account: 'demo',
+      hasPassword: true,
+      verified: true,
+      autostart: false,
+      notifications: true,
+    },
+    records: [],
+    calendarYears: [2026],
+    rules: {
+      arrivalMin: '08:00',
+      arrivalMax: '08:29',
+      arrivalDefault: '08:25',
+      departureMin: '17:30',
+      departureDefault: '17:31',
+      season: 'winter',
+    },
+  }
+  const onSnapshot = vi.fn()
+  const saved: AppSnapshot = { ...app, enabled: true, plan: { ...app.plan, enabled: true } }
+  ipc.mockImplementation(async command => {
+    if (command === 'app_snapshot') return app
+    if (command === 'save_plan') return saved
+    return verified
+  })
+  render(
+    <TooltipProvider>
+      <Tray
+        snapshot={verified}
+        preview={false}
+        enabled={false}
+        onEnabledChange={() => undefined}
+        onStatusChange={report}
+        onSnapshot={onSnapshot}
+      />
+    </TooltipProvider>,
+  )
+  const automatic = screen.getByRole<HTMLButtonElement>('switch', {
+    name: '自动执行',
+    checked: false,
+  })
+  fireEvent.click(automatic)
+  await vi.waitFor(() => {
+    expect(ipc).toHaveBeenCalledWith('app_snapshot')
+    expect(ipc).toHaveBeenCalledWith('save_plan', {
+      plan: {
+        enabled: true,
+        times: app.plan.times,
+        triggers: app.plan.triggers,
+        overrides: app.plan.overrides,
+      },
+    })
+    expect(onSnapshot).toHaveBeenCalledWith(saved)
+  })
+  ipc.mockImplementation(async command => {
+    if (command === 'app_snapshot') return Promise.reject('Command app_snapshot not allowed')
+    return verified
+  })
+  fireEvent.click(automatic)
+  expect(await screen.findByText('无法更新自动执行。')).toBeDefined()
+  expect(screen.queryByText('请先完成登录验证。')).toBeNull()
 })
 
 it('相邻计划进度钳制在 0–100%，缺少有效边界时留空', () => {

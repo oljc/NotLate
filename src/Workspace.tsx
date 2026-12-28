@@ -344,7 +344,7 @@ export default function Workspace({
                   onSaved={onSaved}
                   preview={preview}
                   preferences={preferences}
-                  onChange={(value, password) => void persistPreferences(value, password)}
+                  onChange={(value, password) => persistPreferences(value, password)}
                   onInvalidChange={setInvalid}
                   onClear={() => void clear()}
                   onReset={reset}

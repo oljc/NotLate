@@ -138,6 +138,41 @@ it('真实态保存地址、账号和密码，验证登录按企业页面流程�
   expect(fetch).not.toHaveBeenCalled()
 })
 
+it('真实态修改密码后验证登录等待保存完成，成功不再重复保存偏好', async () => {
+  let finishSave: () => void = () => {}
+  const pendingSave = new Promise<void>(resolve => {
+    finishSave = resolve
+  })
+  const onChange = vi.fn<(value: Preferences, password?: string) => Promise<void>>(
+    () => pendingSave,
+  )
+  vi.mocked(verifyLogin).mockResolvedValue({
+    verified: true,
+    submitted: false,
+    webviewCreated: true,
+    code: 'AUTH_OK',
+    message: '登录验证成功',
+    page: 'portal',
+    arrival: null,
+    departure: null,
+  })
+  setup({
+    preview: false,
+    onChange,
+    preferences: { ...defaultPreferences, account: 'demo', hasPassword: true, verified: false },
+  })
+  const input = screen.getByLabelText<HTMLInputElement>('密码')
+  fireEvent.change(input, { target: { value: 'new-secret' } })
+  fireEvent.blur(input)
+  fireEvent.click(button('验证登录'))
+  expect(verifyLogin).not.toHaveBeenCalled()
+  await act(async () => finishSave())
+  await waitFor(() => expect(verifyLogin).toHaveBeenCalledTimes(1))
+  expect(
+    vi.mocked(onChange).mock.calls.every(([preferences]) => preferences.verified === false),
+  ).toBe(true)
+})
+
 it('仅在真实主题命令成功后上报快照，失败不泄露原始错误', async () => {
   const { onSaved } = setup({ preview: false })
   const dark = screen.getByRole('radio', { name: '深色' })
