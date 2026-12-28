@@ -251,6 +251,13 @@ validate_commits() {
       continue
     fi
 
+    if [[ -n "$epoch" && "$commit" == "$epoch" ]]; then
+      note="$(commit_footer_value "$message" "Release-Note")"
+      if [[ -z "$note" || "$note" == "skip" ]]; then
+        continue
+      fi
+    fi
+
     if [[ ! "$subject" =~ $conventional_re ]]; then
       echo "error: $commit is not a Conventional Commit: $subject" >&2
       failures=$((failures + 1))
@@ -662,13 +669,17 @@ run_release() {
         next_version="$current_version"
         next_tag="$recover_tag"
         resume=1
+      elif ! git rev-parse --verify --quiet "refs/tags/${recover_tag}" >/dev/null; then
+        echo "releasing unpublished version $current_version"
+        next_version="$current_version"
+        next_tag="$recover_tag"
       else
         die "package version $current_version does not match latest tag $latest_tag"
       fi
     fi
   fi
 
-  if [[ "$resume" -eq 0 ]]; then
+  if [[ "$resume" -eq 0 && -z "$next_version" ]]; then
     next_version="$(bump_version "$current_version" "$bump")"
     next_tag="$(tag_from_version "$next_version")"
   fi
