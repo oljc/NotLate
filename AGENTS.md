@@ -26,8 +26,8 @@ NotLate 是面向 macOS / Windows 的轻量托盘式考勤助手，仅用于真�
 ### 执行方式
 
 - 简单任务：理解 → 修改 → 相关检查；一般功能：分析 → 计划 → 实现 → 验证；复杂任务：必要调研、设计及决策确认 → 实现 → 验证 → 审查。
-- 可自主执行范围：当前任务内的代码修改、必要局部重构、已批准依赖安装、测试、构建及本地提交。
-- 需要确认：需求或架构变化、新依赖、核心依赖替换、破坏性契约变化、跨模块重大重构、核心视觉或交互变化、不可逆数据操作、远程 Git 写入及发布。
+- 可自主执行范围：当前任务内的代码修改、必要局部重构、已批准依赖安装、测试、构建及本地提交。提交用户可感知变更时必须同步写好 `Release-Note` Footer。
+- 需要确认：需求或架构变化、新依赖、核心依赖替换、破坏性契约变化、跨模块重大重构、核心视觉或交互变化、不可逆数据操作、远程 Git 写入及发布。维护者执行 `pnpm release:patch`、`pnpm release:minor` 或 `pnpm release:major` 即授权该次版本提交、Tag 推送与自动发行；AI 不得自行执行发行命令。
 - 不覆盖用户未提交的修改，不扩大任务范围。遇到真正阻塞才提问，不要求逐步骤审批。本文不替代运行环境的权限与沙箱限制。
 - 优先模型原生能力；Skills 用于补充 Rust/Tauri、React/TS、UI/UX、动效、安全与审查等专业能力；MCP 仅在确需外部信息或操作时使用。Git/CI、Figma 按需调用。避免重叠工具、无效上下文及向外部工具传输企业敏感信息。
 - 不为每项任务创建计划、进度、总结文件。交付时简述实际变更、验证结果、未验证项及剩余风险。
@@ -179,11 +179,14 @@ src-tauri/
 
 - Trunk-Based：main 为主，必要时使用短期 feat/、refactor/、experiment/ 分支；不维护长期 develop/release/hotfix 分支。外部贡献通过 Fork + PR。
 - Conventional Commits：`type(scope): description`，scope 可选，英文动词原形、小写开头、不加句号，单提交聚焦逻辑完整变更。类型 feat/fix/refactor/perf/style/docs/test/build/ci/chore/revert；破坏性变更使用 ! 或 BREAKING CHANGE。不默认安装 Husky、Commitlint、lint-staged。
+- 用户可感知变更必须在提交说明中包含独立 Footer：`Release-Note: <准确、自然、具体的中文说明>`。说明只写用户能感知的实际变化，禁止虚构功能、夸大改进或使用“更新界面”“修复问题”一类空泛描述。纯内部维护使用 `Release-Note: skip`。分类默认由提交类型推断：feat→功能新增，fix→问题修复，perf→性能优化，破坏性变更→重要变更；必要时追加 `Release-Note-Category: feature|improvement|fix|performance|security|breaking`。`cliff.toml` 引入前的历史提交可缺少该 Footer，此后每个提交都必须提供。
 - 开始任务检查 status/diff，保护用户修改，仅暂存本次已审查文件，避免 git add .；不提交敏感数据、本地配置、日志、构建产物。若暂存区已有用户内容或归属不明，停止提交并确认。
 - 自主权限：status/diff/log/fetch、指定文件 add、通过门禁后的本地 commit、必要短期分支。pull/push/merge/rebase、正式 Tag、GitHub Release 需要确认。禁止擅自 force push、reset --hard、clean -fd、重写历史或解决归属不明的冲突。
-- SemVer，人工确认版本并同步 package.json、Cargo.toml、Tauri 配置及锁文件；正式 Tag `vX.Y.Z` 触发 GitHub Actions + Tauri Action 构建并上传 Release 草稿。按需 alpha/beta/rc；预发布触发规则须在 CI 中明确。
+- SemVer。版本发行只通过 `pnpm release:patch`、`pnpm release:minor`、`pnpm release:major`：同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`，`tauri.conf.json` 继续引用 `../package.json`；用 git-cliff 生成并写入 `CHANGELOG.md`，提交 `chore(release): prepare vX.Y.Z` 后创建 Tag 并推送。禁止 CI 反向修改已发行 Tag 对应的源代码。
+- `CHANGELOG.md` 与 GitHub Release Notes 同源，均来自 Release-Note Footer 与 git-cliff。分类为重要变更、功能新增、体验优化、问题修复、性能优化、安全改进；空分类隐藏，相同说明去重，并保留提交链接。内部变更不进入用户日志。
+- 正式 Tag `vX.Y.Z` 触发 GitHub Actions：校验版本与日志、跨平台构建与测试、上传 `NotLate-macos-arm64.dmg`、`NotLate-macos-x64.dmg`、`NotLate-windows-x64.exe` 与 `SHA256SUMS.txt`。Draft Release 仅作为资产校验前的临时状态，全部门禁通过且资产完整后自动正式发布。已发布版本禁止覆盖；旧版本重试不得抢占 Latest。不引入 semantic-release、Changesets、Release Please、外部发布服务或 AI API。
 - 发布矩阵：macOS arm64/x64 独立 DMG、Windows x64 NSIS EXE；目标 macOS 13+、Windows 10 22H2+（优先 Windows 11）。旧系统兼容性及 Windows 10 安全支持风险须披露。
-- 发布前 L3 检查，CI 生成安装包、SHA-256 校验文件及基于提交的 Release Notes，人工实际验收后确认发布。V1.0 手动更新，不建设更新服务器，不默认引入 semantic-release、Changesets、Release Please 或独立 CHANGELOG.md。
+- 发布前由发行命令与 CI 执行检查、测试、版本一致性、日志校验和产物校验。V1.0 手动更新，不建设更新服务器。
 - 无商业签名证书：macOS ad-hoc（未公证）、Windows 未签名。不得关闭系统或企业安全控制；明确发布风险。SHA-256 校验完整性，不等同于身份签名。
 
 ## 11. 当前实施状态

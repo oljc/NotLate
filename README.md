@@ -167,7 +167,15 @@ pnpm exec tauri build --bundles nsis -- --locked
 
 ### 版本发布
 
-推送 `vX.Y.Z` 格式的 Git Tag，触发 [Release Workflow](.github/workflows/release.yml)。macOS Apple Silicon、macOS Intel 与 Windows x64 全部构建成功后，才会生成统一命名的安装包、`SHA256SUMS.txt` 和草稿 Release，经确认后正式发布。若已有 Tag 需要按当前流程重建草稿，可在 Actions 中手动运行该 Workflow 并指定 Tag。
+在干净的 `main` 上执行一次发行命令：
+
+```sh
+pnpm release:patch
+pnpm release:minor
+pnpm release:major
+```
+
+命令会同步版本号、用 git-cliff 更新 [CHANGELOG.md](CHANGELOG.md)、创建 `vX.Y.Z` Tag 并推送。随后由 [Release Workflow](.github/workflows/release.yml) 完成跨平台构建、产物校验和 GitHub Release 正式发布。面向用户的变更说明来自提交中的 `Release-Note` Footer。若已有未发布 Tag 需要重建，可在 Actions 中手动运行该 Workflow 并指定 Tag；已发布版本不会被覆盖。
 
 </details>
 

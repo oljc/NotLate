@@ -21,7 +21,10 @@
     "check": "biome check --error-on-warnings . && pnpm typecheck && pnpm check:rust",
     "check:rust": "cd src-tauri && cargo fmt --all -- --check && cargo check --locked && cargo clippy --locked --all-targets -- -D warnings",
     "test": "vitest run && cargo test --manifest-path src-tauri/Cargo.toml --locked",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "release:patch": "bash scripts/release.sh patch",
+    "release:minor": "bash scripts/release.sh minor",
+    "release:major": "bash scripts/release.sh major"
   },
   "dependencies": {
     "@radix-ui/react-popover": "^1.4.1",
@@ -46,6 +49,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "6.4.0",
+    "git-cliff": "2.14.2",
     "jsdom": "^31.3.0",
     "tailwindcss": "4.3.5",
     "typescript": "7.1.2",

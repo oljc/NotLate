@@ -1,0 +1,75 @@
+# git-cliff configuration for NotLate user-facing changelog generation.
+# https://git-cliff.org/docs/configuration
+
+[remote.github]
+owner = "oljc"
+repo = "NotLate"
+
+[changelog]
+header = """
+# 更新日志
+
+本文件记录面向用户的版本变更。内部维护提交不会出现在此处。
+
+"""
+body = """
+{%- if version %}
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{%- else %}
+## [未发布]
+{%- endif %}
+{%- if previous.version %}
+
+完整对比：[{{ previous.version }}...{{ version }}](https://github.com/oljc/NotLate/compare/{{ previous.version }}...{{ version }})
+{%- elif version %}
+
+完整提交：[{{ version }}](https://github.com/oljc/NotLate/commits/{{ version }})
+{%- endif %}
+{%- set grouped = commits | commit_groups(groups=commit_parsers_groups) %}
+{%- if grouped | length == 0 %}
+
+本次更新为内部维护，没有面向用户的功能变化。
+{%- endif %}
+{%- for entry in grouped %}
+
+### {{ entry.group }}
+{%- for commit in entry.commits %}
+{%- for footer in commit.footers %}
+{%- if footer.token == "Release-Note" and footer.value != "skip" %}
+- {{ footer.value }} ([{{ commit.id | truncate(length=7, end="") }}](https://github.com/oljc/NotLate/commit/{{ commit.id }}))
+{%- endif %}
+{%- endfor %}
+{%- endfor %}
+{%- endfor %}
+"""
+trim = true
+footer = ""
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+require_conventional = true
+protect_breaking_commits = true
+filter_commits = true
+fail_on_unmatched_commit = false
+tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+$"
+topo_order = false
+topo_order_commits = true
+sort_commits = "oldest"
+commit_parsers = [
+  { message = "^Merge ", skip = true },
+  { footer = "^Release-Note: ?skip$", skip = true },
+  { footer = "^Release-Note-Category: ?breaking$", group = "重要变更" },
+  { footer = "^Release-Note-Category: ?feature$", group = "功能新增" },
+  { footer = "^Release-Note-Category: ?improvement$", group = "体验优化" },
+  { footer = "^Release-Note-Category: ?fix$", group = "问题修复" },
+  { footer = "^Release-Note-Category: ?performance$", group = "性能优化" },
+  { footer = "^Release-Note-Category: ?security$", group = "安全改进" },
+  { message = "^[a-z]+(\\([^)]+\\))?!:", footer = "^Release-Note:", group = "重要变更" },
+  { footer = "^BREAKING CHANGE:", group = "重要变更" },
+  { message = "^feat", footer = "^Release-Note:", group = "功能新增" },
+  { message = "^fix", footer = "^Release-Note:", group = "问题修复" },
+  { message = "^perf", footer = "^Release-Note:", group = "性能优化" },
+  { footer = "^Release-Note:", group = "体验优化" },
+  { message = ".*", skip = true },
+]
