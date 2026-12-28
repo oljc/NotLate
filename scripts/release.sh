@@ -47,7 +47,7 @@ read_cargo_version() {
 read_cargo_lock_version() {
   node -e '
     const fs = require("fs");
-    const text = fs.readFileSync(process.argv[1], "utf8");
+    const text = fs.readFileSync(process.argv[1], "utf8").replace(/\r\n/g, "\n");
     const match = text.match(/\[\[package\]\]\nname = "notlate"\nversion = "([^"]+)"/);
     if (!match) process.exit(1);
     process.stdout.write(match[1]);
@@ -131,7 +131,9 @@ write_cargo_lock_version() {
     const fs = require("fs");
     const path = process.argv[1];
     const version = process.argv[2];
-    const text = fs.readFileSync(path, "utf8");
+    const raw = fs.readFileSync(path, "utf8");
+    const newline = raw.includes("\r\n") ? "\r\n" : "\n";
+    const text = raw.replace(/\r\n/g, "\n");
     const next = text.replace(
       /(\[\[package\]\]\nname = "notlate"\nversion = ")[^"]+(")/,
       `$1${version}$2`,
@@ -139,7 +141,7 @@ write_cargo_lock_version() {
     if (next === text && !text.includes(`name = "notlate"\nversion = "${version}"`)) {
       process.exit(1);
     }
-    fs.writeFileSync(path, next);
+    fs.writeFileSync(path, next.replace(/\n/g, newline));
   ' "$ROOT/src-tauri/Cargo.lock" "$version"
 }
 

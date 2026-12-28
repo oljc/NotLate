@@ -142,6 +142,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Verify versions
+        # Windows 默认 PowerShell 会把 bash 解析成 WSL 启动器，必须显式使用 Git Bash。
+        shell: bash
         run: bash scripts/release.sh check-versions "$RELEASE_TAG"
 
       - name: Check and test
