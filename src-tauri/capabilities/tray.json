@@ -1,9 +1,11 @@
 {
   "identifier": "tray",
-  "description": "仅本地托盘面板可读取桌面快照、收起面板、打开功能页和退出应用。",
+  "description": "仅本地托盘面板可读取快照、切换自动执行、收起面板、打开功能页和退出应用。",
   "webviews": ["tray"],
   "permissions": [
     "allow-desktop-snapshot",
+    "allow-app-snapshot",
+    "allow-save-plan",
     "allow-refresh-attendance",
     "allow-attempt-attendance",
     "allow-hide-panel",

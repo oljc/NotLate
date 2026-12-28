@@ -24,7 +24,7 @@ interface ServiceProps {
   preferences: Preferences
   preview: boolean
   disabled: boolean
-  onChange: (value: Preferences, password?: string) => void
+  onChange: (value: Preferences, password?: string) => void | Promise<void>
   onInvalidChange: (invalid: boolean) => void
 }
 
@@ -54,6 +54,7 @@ export function AttendanceService({
 }: ServiceProps) {
   const reduced = useReducedMotion()
   const password = useRef<HTMLInputElement>(null)
+  const pendingSave = useRef<Promise<void> | null>(null)
   const [draft, setDraft] = useState<Partial<Pick<Preferences, 'address' | 'account'>>>({})
   const [phase, setPhase] = useState<'idle' | 'checking' | 'success' | 'failed'>('idle')
   const [visible, setVisible] = useState(false)
@@ -80,20 +81,34 @@ export function AttendanceService({
     onInvalidChange(next.address !== undefined || next.account !== undefined)
     setPhase('idle')
     if (valid || verified) {
-      onChange({
-        ...preferences,
-        [field]: valid ? value : preferences[field],
-        verified: false,
-      })
+      trackSave(
+        onChange({
+          ...preferences,
+          [field]: valid ? value : preferences[field],
+          verified: false,
+        }),
+      )
     }
+  }
+
+  function trackSave(result: void | Promise<void>) {
+    if (!result) return
+    const current = Promise.resolve(result).finally(() => {
+      if (pendingSave.current === current) pendingSave.current = null
+    })
+    pendingSave.current = current
+    return current
   }
 
   function commitPassword() {
     const value = password.current?.value ?? ''
-    if (!typed) return
+    if (!typed) return pendingSave.current ?? undefined
     setTyped(false)
-    onChange({ ...preferences, hasPassword: value.length > 0, verified: false }, value)
+    const saved = trackSave(
+      onChange({ ...preferences, hasPassword: value.length > 0, verified: false }, value),
+    )
     if (password.current && !visible) password.current.value = ''
+    return saved
   }
 
   async function toggleVisible() {
@@ -113,14 +128,14 @@ export function AttendanceService({
 
   async function verify() {
     if (!canVerify) return
-    commitPassword()
+    const saved = commitPassword()
     if (!preview) {
       setBlocked('')
       setPhase('checking')
       try {
+        await saved
         const outcome = await verifyLogin()
         setBlocked(outcome.verified ? '' : outcome.message)
-        if (outcome.verified) onChange({ ...preferences, verified: true })
       } catch {
         setBlocked('登录验证没有完成。')
       } finally {
@@ -223,11 +238,13 @@ export function AttendanceService({
               if (disabled) return
               setTyped(true)
               setPhase('idle')
-              onChange({
-                ...preferences,
-                hasPassword: !!event.currentTarget.value || hasPassword,
-                verified: false,
-              })
+              trackSave(
+                onChange({
+                  ...preferences,
+                  hasPassword: !!event.currentTarget.value || hasPassword,
+                  verified: false,
+                }),
+              )
             }}
             onBlur={commitPassword}
           />

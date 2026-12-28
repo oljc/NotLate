@@ -23,7 +23,7 @@ interface SettingsProps {
   onSaved: (snapshot: DesktopSnapshot) => void
   preview: boolean
   preferences: Preferences
-  onChange: (value: Preferences, password?: string) => void
+  onChange: (value: Preferences, password?: string) => void | Promise<void>
   onInvalidChange: (invalid: boolean) => void
   onClear: () => void
   onReset: () => Promise<void>
